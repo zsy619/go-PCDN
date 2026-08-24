@@ -147,6 +147,7 @@ func (s *TaskService) AgentReport(req AgentReportReq) error {
 	if a.NodeID != req.NodeID {
 		return &BizErr{msg: "node mismatch"}
 	}
+	oldStatus := string(a.Status)
 	switch req.Status {
 	case "assigned":
 	case "pulling":
@@ -157,11 +158,28 @@ func (s *TaskService) AgentReport(req AgentReportReq) error {
 		a.Status = model.AsgnServing
 	case "done":
 		a.Status = model.AsgnDone
+		now := time.Now().UTC()
+		a.FinishedAt = &now
+		if a.StartedAt != nil {
+			a.DurationMs = now.Sub(*a.StartedAt).Milliseconds()
+			if a.DurationMs > 0 && a.ReportedBytes > 0 {
+				seconds := float64(a.DurationMs) / 1000.0
+				a.Throughput = float64(a.ReportedBytes*8) / seconds / 1000000.0
+			}
+		}
 	case "failed":
 		a.Status = model.AsgnFailed
 		a.Error = req.Error
+		a.FailureReason = req.Error
+		now := time.Now().UTC()
+		a.FinishedAt = &now
 	default:
 		return &BizErr{msg: "unknown status: " + req.Status}
+	}
+	// 首次进入 pulling：记 StartedAt
+	if req.Status == "pulling" && a.StartedAt == nil {
+		now := time.Now().UTC()
+		a.StartedAt = &now
 	}
 	if req.Progress > 0 {
 		a.Progress = req.Progress
@@ -173,6 +191,21 @@ func (s *TaskService) AgentReport(req AgentReportReq) error {
 		a.ReportedBytes = req.ReportedBytes
 	}
 	s.st.UpdateAssignment(a)
+	// 状态切换才记录事件（去重）
+	if string(a.Status) != oldStatus {
+		now := time.Now().UTC()
+		_ = s.st.InsertAssignmentEvent(&model.AssignmentEvent{
+			AssignmentID: a.ID,
+			EventType:    string(a.Status),
+			Progress:     a.Progress,
+			Bytes:        a.ReportedBytes,
+			Throughput:   a.Throughput,
+			NodeID:       a.NodeID,
+			TaskID:       a.TaskID,
+			Note:         req.Error,
+			At:           now,
+		})
+	}
 	logger.L.Debug("agent report", zap.String("asgn", a.ID), zap.String("status", string(a.Status)))
 	return nil
 }
