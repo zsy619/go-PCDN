@@ -4,6 +4,8 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { useNodesStore } from '@/stores/nodes'
 import { REGION_COLORS, REGION_NAMES } from '@/utils/earth'
 import { formatBytes, formatPercent, formatTime, statusColor } from '@/utils/format'
+import HealthCell from '@/components/HealthCell.vue'
+import { evalHealth } from '@/utils/health'
 
 const store = useNodesStore()
 const showDialog = ref(false)
@@ -58,27 +60,7 @@ async function openDetail(node: any) {
   loadingDetail.value = false
 }
 
-function healthScore(n: any): number {
-  if (!n) return 0
-  let s = 100
-  if (n.status !== 'online') return 0
-  s -= n.cpu_percent * 0.4
-  s -= n.mem_percent * 0.3
-  s -= Math.min(30, n.active_tasks * 2)
-  return Math.max(0, Math.round(s))
-}
-function healthColor(s: number): string {
-  if (s >= 80) return '#10b981'
-  if (s >= 60) return '#3b82f6'
-  if (s >= 40) return '#f59e0b'
-  return '#ef4444'
-}
-function healthLabel(s: number): string {
-  if (s >= 80) return '🟢 优秀'
-  if (s >= 60) return '🔵 良好'
-  if (s >= 40) return '🟡 一般'
-  return '🔴 告警'
-}
+// 旧健康度函数已迁移到 utils/health.ts 的 evalHealth
 
 function regionColor(name: string) {
   const c = REGION_COLORS[name] ?? REGION_COLORS.unknown
@@ -93,6 +75,41 @@ const groupedAssignments = computed(() => {
     groups[a.status].push(a)
   }
   return groups
+})
+
+// 全局健康度统计
+const healthSummary = computed(() => {
+  const buckets = {
+    excellent: { count: 0, color: '#10b981', label: '优秀 ≥90' },
+    good: { count: 0, color: '#3b82f6', label: '良好 75-89' },
+    fair: { count: 0, color: '#f59e0b', label: '一般 60-74' },
+    poor: { count: 0, color: '#fb923c', label: '较差 40-59' },
+    critical: { count: 0, color: '#ef4444', label: '告警 <40' },
+    offline: { count: 0, color: '#94a3b8', label: '离线' },
+  } as Record<string, { count: number; color: string; label: string }>
+  let totalScore = 0
+  let validCount = 0
+  for (const n of store.nodes) {
+    const h = evalHealth(n)
+    buckets[h.level].count++
+    if (h.online) { totalScore += h.score; validCount++ }
+  }
+  const avg = validCount > 0 ? Math.round(totalScore / validCount) : 0
+  const total = store.nodes.length || 1
+  const offline = buckets.offline.count
+  const overall = offline === store.nodes.length ? 'offline' :
+    avg >= 90 ? 'excellent' : avg >= 75 ? 'good' : avg >= 60 ? 'fair' : avg >= 40 ? 'poor' : 'critical'
+  const overallColor = buckets[overall].color
+  const overallLabel = avg >= 90 ? '🟢 集群优秀' : avg >= 75 ? '🔵 集群良好' : avg >= 60 ? '🟡 集群一般' : avg >= 40 ? '🟠 集群告警' : '🔴 集群危险'
+  return { buckets, avg, overall, overallColor, overallLabel, total, onlineRatio: validCount / total }
+})
+
+// 告警节点（健康度 < 60 或离线）
+const alertNodes = computed(() => {
+  return store.nodes
+    .map(n => ({ node: n, health: evalHealth(n) }))
+    .filter(x => !x.health.online || x.health.score < 60)
+    .sort((a, b) => a.health.score - b.health.score)
 })
 </script>
 
@@ -129,12 +146,9 @@ const groupedAssignments = computed(() => {
                 <el-tag :type="statusColor(row.status) as any" size="small">{{ row.status }}</el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="健康度" width="100">
+            <el-table-column label="健康度" width="260">
               <template #default="{ row }">
-                <span :style="{ color: healthColor(healthScore(row)), fontWeight: 700 }">
-                  {{ healthScore(row) }}
-                </span>
-                <span style="font-size:10px;color:#94a3b8;margin-left:4px">{{ healthLabel(healthScore(row)).slice(2) }}</span>
+                <HealthCell :node="row" />
               </template>
             </el-table-column>
             <el-table-column label="容量" width="160">
@@ -173,46 +187,73 @@ const groupedAssignments = computed(() => {
       </el-col>
 
       <el-col :span="8">
+        <!-- 健康度全景 -->
         <el-card>
-          <template #header><strong>📊 集群总览</strong></template>
-          <div class="stats">
-            <div class="stat-item">
-              <div class="stat-val">{{ store.nodes.length }}</div>
-              <div class="stat-lbl">总节点</div>
+          <template #header>
+            <div class="hdr">
+              <strong>💚 集群健康度</strong>
+              <el-tag size="small" :style="{ background: healthSummary.overallColor + '22', color: healthSummary.overallColor, borderColor: healthSummary.overallColor }">
+                {{ healthSummary.overallLabel }}
+              </el-tag>
             </div>
-            <div class="stat-item">
-              <div class="stat-val" style="color:#10b981">
-                {{ store.nodes.filter(n => n.status === 'online').length }}
-              </div>
-              <div class="stat-lbl">在线</div>
-            </div>
-            <div class="stat-item">
-              <div class="stat-val" style="color:#f59e0b">
-                {{ store.nodes.filter(n => n.active_tasks > 0).length }}
-              </div>
-              <div class="stat-lbl">有任务</div>
-            </div>
-            <div class="stat-item">
-              <div class="stat-val">
-                {{ Math.round(store.nodes.reduce((s, n) => s + n.cpu_percent, 0) / Math.max(1, store.nodes.length)) }}%
-              </div>
-              <div class="stat-lbl">平均 CPU</div>
-            </div>
-          </div>
-          <div class="cap-bar">
-            <div class="cap-bar-title">集群容量</div>
-            <el-progress
-              :percentage="Math.round(
-                store.nodes.reduce((s, n) => s + n.capacity_used_mb, 0) /
-                Math.max(1, store.nodes.reduce((s, n) => s + n.capacity_total_mb, 0)) * 100
-              )"
-              :stroke-width="10"
-            />
-            <div style="font-size:11px;color:#64748b;margin-top:4px">
-              已用 {{ formatBytes(store.nodes.reduce((s, n) => s + n.capacity_used_mb, 0) * 1024 * 1024) }} /
-              总 {{ formatBytes(store.nodes.reduce((s, n) => s + n.capacity_total_mb, 0) * 1024 * 1024) }}
+          </template>
+
+          <!-- 集群总分 -->
+          <div class="cluster-score">
+            <svg width="120" height="120" viewBox="0 0 120 120">
+              <circle cx="60" cy="60" r="52" fill="none" stroke="#f1f5f9" stroke-width="8" />
+              <circle cx="60" cy="60" r="52" fill="none"
+                :stroke="healthSummary.overallColor"
+                stroke-width="8"
+                :stroke-dasharray="326.7"
+                :stroke-dashoffset="326.7 * (1 - healthSummary.avg / 100)"
+                stroke-linecap="round"
+                transform="rotate(-90 60 60)"
+              />
+              <text x="60" y="58" text-anchor="middle" font-size="32" font-weight="700" :fill="healthSummary.overallColor">
+                {{ healthSummary.avg }}
+              </text>
+              <text x="60" y="78" text-anchor="middle" font-size="10" fill="#94a3b8" font-family="ui-monospace">
+                AVG SCORE
+              </text>
+            </svg>
+            <div class="cluster-meta">
+              <div class="cluster-meta-row"><span>总节点</span><strong>{{ store.nodes.length }}</strong></div>
+              <div class="cluster-meta-row"><span>在线率</span><strong>{{ Math.round(healthSummary.onlineRatio * 100) }}%</strong></div>
+              <div class="cluster-meta-row"><span>告警数</span><strong :style="{ color: alertNodes.length > 0 ? '#ef4444' : '#10b981' }">{{ alertNodes.length }}</strong></div>
             </div>
           </div>
+
+          <!-- 等级分布堆叠条 -->
+          <div class="dist-title">等级分布</div>
+          <div class="dist-bar">
+            <div
+              v-for="(b, key) in healthSummary.buckets"
+              :key="key"
+              class="dist-seg"
+              :style="{ width: (b.count / healthSummary.total * 100) + '%', background: b.color }"
+              :title="b.label + ': ' + b.count"
+            ></div>
+          </div>
+          <div class="dist-legend">
+            <div v-for="(b, key) in healthSummary.buckets" :key="key" class="dist-legend-item">
+              <span class="dist-legend-dot" :style="{ background: b.color }"></span>
+              <span>{{ b.label }}</span>
+              <strong>{{ b.count }}</strong>
+            </div>
+          </div>
+
+          <!-- 告警节点 -->
+          <div v-if="alertNodes.length" class="alerts">
+            <div class="alerts-title">⚠️ 告警节点 ({{ alertNodes.length }})</div>
+            <div v-for="x in alertNodes.slice(0, 4)" :key="x.node.id" class="alert-row" @click="openDetail(x.node)">
+              <span class="alert-dot" :style="{ background: x.health.levelColor }"></span>
+              <span class="alert-name">{{ x.node.name }}</span>
+              <span class="alert-score" :style="{ color: x.health.levelColor }">{{ x.health.score }}</span>
+              <span v-if="!x.health.online" class="alert-tag">离线</span>
+            </div>
+          </div>
+          <div v-else class="healthy-cluster">✅ 全部节点健康</div>
         </el-card>
 
         <el-card class="mt-14">
@@ -263,12 +304,7 @@ const groupedAssignments = computed(() => {
           <el-tag :type="statusColor(detailNode.status) as any">{{ detailNode.status }}</el-tag>
         </div>
 
-        <div class="health-box" :style="{ background: 'linear-gradient(135deg,' + healthColor(healthScore(detailNode)) + '22,' + healthColor(healthScore(detailNode)) + '11)' }">
-          <div class="health-num" :style="{ color: healthColor(healthScore(detailNode)) }">
-            {{ healthScore(detailNode) }}
-          </div>
-          <div class="health-tag">{{ healthLabel(healthScore(detailNode)) }}</div>
-        </div>
+        <HealthCell :node="detailNode" />
 
         <el-descriptions :column="2" border size="small" class="mt-14">
           <el-descriptions-item label="节点 ID">{{ detailNode.id }}</el-descriptions-item>
@@ -326,12 +362,31 @@ const groupedAssignments = computed(() => {
 .dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:6px; vertical-align: middle; }
 :deep(.clickable) { cursor: pointer; }
 :deep(.clickable:hover > td) { background: #eff6ff !important; }
-.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.stat-item { background: #f8fafc; border-radius: 6px; padding: 12px; text-align: center; }
-.stat-val { font-size: 22px; font-weight: 700; font-family: ui-monospace, monospace; color: #0f172a; }
-.stat-lbl { font-size: 11px; color: #64748b; margin-top: 2px; }
-.cap-bar { margin-top: 14px; }
-.cap-bar-title { font-size: 12px; color: #64748b; margin-bottom: 6px; }
+
+/* === 健康度全景 === */
+.cluster-score { display: flex; gap: 18px; align-items: center; margin-bottom: 14px; }
+.cluster-meta { flex: 1; display: flex; flex-direction: column; gap: 6px; }
+.cluster-meta-row { display: flex; justify-content: space-between; font-size: 12px; padding: 4px 8px; background: #f8fafc; border-radius: 4px; }
+.cluster-meta-row span { color: #64748b; }
+
+.dist-title { font-size: 12px; font-weight: 700; color: #64748b; margin-bottom: 6px; }
+.dist-bar { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: #f1f5f9; margin-bottom: 8px; }
+.dist-seg { height: 100%; transition: width 0.4s ease; min-width: 0; }
+.dist-legend { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; font-size: 11px; }
+.dist-legend-item { display: flex; align-items: center; gap: 4px; padding: 2px 4px; }
+.dist-legend-item strong { margin-left: auto; font-family: ui-monospace, monospace; }
+.dist-legend-dot { width: 8px; height: 8px; border-radius: 50%; }
+
+.alerts { margin-top: 12px; padding-top: 10px; border-top: 1px dashed #fecaca; }
+.alerts-title { font-size: 12px; font-weight: 700; color: #ef4444; margin-bottom: 6px; }
+.alert-row { display: grid; grid-template-columns: 8px 1fr auto auto; align-items: center; gap: 6px; padding: 4px 6px; font-size: 11px; border-radius: 3px; cursor: pointer; }
+.alert-row:hover { background: #fef2f2; }
+.alert-dot { width: 8px; height: 8px; border-radius: 50%; }
+.alert-name { font-weight: 600; }
+.alert-score { font-family: ui-monospace, monospace; font-weight: 700; }
+.alert-tag { font-size: 10px; padding: 1px 5px; background: #94a3b8; color: #fff; border-radius: 8px; }
+.healthy-cluster { margin-top: 12px; padding: 12px; text-align: center; background: #ecfdf5; color: #10b981; font-weight: 700; border-radius: 6px; font-size: 12px; }
+
 .rank-list { display: flex; flex-direction: column; gap: 6px; }
 .rank-row { display: grid; grid-template-columns: 24px 12px 1fr auto; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 4px; background: #f8fafc; }
 .rank-no { font-family: ui-monospace, monospace; font-weight: 700; color: #94a3b8; }
@@ -341,8 +396,5 @@ const groupedAssignments = computed(() => {
 .detail-pane { padding: 0 8px; }
 .detail-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
 .d-name { font-size: 20px; font-weight: 700; }
-.health-box { padding: 24px; text-align: center; border-radius: 8px; }
-.health-num { font-size: 56px; font-weight: 800; font-family: ui-monospace, monospace; line-height: 1; }
-.health-tag { margin-top: 4px; font-size: 14px; }
 .mono { font-family: ui-monospace, monospace; font-size: 11px; }
 </style>
