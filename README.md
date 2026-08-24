@@ -50,7 +50,22 @@ go-PCDN/
 
 ---
 
-## 2. 一键搭建
+## 2. 界面预览
+
+> 实景截图来自：Hertz 后端 + Vite 前端 + 内置 demo 数据（5 节点 / 200 任务 / 3 租户）。
+
+| 页面 | 截图 |
+| --- | --- |
+| Dashboard · 总览 | ![Dashboard](./docs/screenshots/dashboard.png) |
+| 节点管理 · Nodes | ![Nodes](./docs/screenshots/nodes.png) |
+| 任务调度 · Tasks | ![Tasks](./docs/screenshots/tasks.png) |
+| 调度智能 · Scheduling（M2） | ![Scheduling](./docs/screenshots/scheduling.png) |
+| 商业计费 · Billing（M3） | ![Billing](./docs/screenshots/billing.png) |
+| 3D 边缘演示 · Three.js | ![Demo3D](./docs/screenshots/demo3d.png) |
+
+---
+
+## 3. 一键搭建
 
 > 前提：本地已安装 **Go ≥ 1.22**、**Node ≥ 20**、**pnpm ≥ 9**。
 
@@ -77,7 +92,7 @@ cd ..
 
 ---
 
-## 3. MVP 调度闭环
+## 4. MVP 调度闭环
 
 ```
 +----------+      注册/心跳      +-----------------+
@@ -104,7 +119,7 @@ cd ..
 
 ---
 
-## 4. 演进路线
+## 5. 演进路线
 
 ### M1 — MVP（当前）
 - 控制面 API、内存 + BoltDB 持久化、最小调度器、Dashboard
@@ -123,7 +138,7 @@ cd ..
 
 ---
 
-## 5. 知识库
+## 6. 知识库
 
 边缘计算 / PCDN 的领域知识沉淀在 `knowledge/` 目录：
 
@@ -137,6 +152,6 @@ cd ..
 
 ---
 
-## 6. 贡献与许可
+## 7. 贡献与许可
 
 本仓库为个人/团队学习与项目原型，按 MIT 协议开源。
