@@ -34,6 +34,11 @@ export default defineConfig({
   server: {
     host: '0.0.0.0',
     port: 5173,
+    // 抑制 element-plus + Chrome Permissions Policy violation 警告
+    // (el-tooltip/popper content.js 在 teleport 容器里监听 unload，浏览器策略拒绝)
+    headers: {
+      'Permissions-Policy': 'unload=*'
+    },
     proxy: {
       '/api': {
         target: process.env.PCDN_API || 'http://127.0.0.1:8888',
