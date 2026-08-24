@@ -1,0 +1,23 @@
+# PCDN 后端默认配置（可由环境变量覆盖）
+
+server:
+  addr: ":8888"
+  enable_cors: true
+  log_level: info
+
+node:
+  heartbeat_ttl: 30s
+  heartbeat_interval: 5s
+
+scheduler:
+  tick_interval: 2s
+  batch_size: 32
+  pick_top_k: 3
+
+store:
+  # 留空使用内存；填写路径则使用 BoltDB（M1.5 演进）
+  bolt_path: ""
+
+auth:
+  agent_token: agent-demo-token
+  admin_token: admin-demo-token

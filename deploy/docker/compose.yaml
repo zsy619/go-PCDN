@@ -1,0 +1,49 @@
+version: "3.9"
+
+# M2 阶段使用的最小编排。当前 MVP 推荐本地直接 dev.sh 启动。
+# 使用：
+#   docker compose -f deploy/docker/compose.yaml up -d
+
+services:
+  backend:
+    image: golang:1.22-alpine
+    working_dir: /app
+    volumes:
+      - ../../backend:/app
+    command: sh -c "go mod tidy && go run ./cmd/server"
+    environment:
+      - PCDN_ADDR=:8888
+      - PCDN_LOG_LEVEL=info
+    ports:
+      - "8888:8888"
+    networks: [pcdn-net]
+
+  frontend:
+    image: node:20-alpine
+    working_dir: /app
+    volumes:
+      - ../../frontend:/app
+    command: sh -c "corepack enable && pnpm install && pnpm dev --host 0.0.0.0"
+    environment:
+      - PCDN_API=http://backend:8888
+    ports:
+      - "5173:5173"
+    depends_on:
+      - backend
+    networks: [pcdn-net]
+
+  agent:
+    image: golang:1.22-alpine
+    working_dir: /app
+    volumes:
+      - ../../backend:/app
+    command: sh -c "go run ./cmd/agent -server http://backend:8888 -name docker-agent -region cn-east"
+    environment:
+      - PCDN_AGENT_TOKEN=agent-demo-token
+    depends_on:
+      - backend
+    networks: [pcdn-net]
+
+networks:
+  pcdn-net:
+    driver: bridge

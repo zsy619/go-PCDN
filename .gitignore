@@ -1,0 +1,143 @@
+# ============================================================
+# Go
+# ============================================================
+backend/bin/
+backend/agent
+*.exe
+*.exe~
+*.dll
+*.so
+*.so.*
+*.dylib
+vendor/
+*.test
+*.out
+*.prof
+*.cover
+coverage.txt
+coverage.html
+*.pprof
+# Go workspace
+go.work
+go.work.sum
+# Go test cache
+.cache/
+testdata/.cache/
+
+# ============================================================
+# Node / Vite / Vue
+# ============================================================
+frontend/node_modules/
+frontend/dist/
+frontend/dist-ssr/
+frontend/.vite/
+frontend/.cache/
+frontend/.parcel-cache/
+frontend/.next/
+frontend/.nuxt/
+frontend/coverage/
+frontend/*.local
+frontend/.env.local
+frontend/.env.*.local
+frontend/npm-debug.log*
+frontend/yarn-debug.log*
+frontend/yarn-error.log*
+frontend/pnpm-debug.log*
+frontend/.pnpm-store/
+
+# ============================================================
+# 通用 IDE / 编辑器
+# ============================================================
+.idea/
+.idea/**/*
+*.iml
+*.ipr
+*.iws
+.vscode/
+!.vscode/settings.json
+!.vscode/extensions.json
+*.swp
+*.swo
+*~
+.project
+.classpath
+.settings/
+*.sublime-project
+*.sublime-workspace
+.fleet/
+.zed/
+
+# ============================================================
+# 操作系统
+# ============================================================
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# ============================================================
+# 日志 / 运行时产物
+# ============================================================
+*.log
+logs/
+*.pid
+backend/data/
+data/
+tmp/
+temp/
+.tmp/
+
+# ============================================================
+# 数据库 / 持久化
+# ============================================================
+*.bolt
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+
+# ============================================================
+# 密钥 / 凭据（永远不要提交）
+# ============================================================
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+.env
+.env.*
+!frontend/.env.development
+!frontend/.env.production
+secrets/
+credentials/
+
+# ============================================================
+# Docker / 部署残留
+# ============================================================
+.dockerignore.tmp
+deploy/secrets/
+deploy/certs/
+
+# ============================================================
+# 测试 / 覆盖率
+# ============================================================
+.pytest_cache/
+__pycache__/
+*.pyc
+junit.xml
+test-results/
+playwright-report/
+playwright/.cache/
+
+# ============================================================
+# 文档构建产物
+# ============================================================
+docs/_build/
+site/
+.docusaurus/
+.cache-loader/
