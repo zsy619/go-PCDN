@@ -28,9 +28,14 @@
             </template>
           </el-dropdown>
           <el-button size="small" type="primary" @click="autoDemo" :loading="autoDemoing">
-            🎬 自动演示
+            🎬 自动演示 (8 场景)
           </el-button>
         </el-button-group>
+        <el-radio-group v-model="viewPreset" size="small" @change="applyViewPreset">
+          <el-radio-button value="globe">🌐 全球</el-radio-button>
+          <el-radio-button value="china">🇨🇳 中国</el-radio-button>
+          <el-radio-button value="follow">🎯 跟随</el-radio-button>
+        </el-radio-group>
       </div>
     </div>
 
@@ -120,7 +125,14 @@
 
       <div class="col-center">
         <div class="scene-wrapper">
-          <ThreeScene ref="sceneRef" :agents="agents" :active-node-name="activeNodeName" @pick="setActive" />
+          <ThreeScene ref="sceneRef" :agents="displayAgents" :active-node-name="activeNodeName" @pick="setActive" />
+          <!-- 实时仪表幅层 -->
+          <div class="hud">
+            <div class="hud-row"><span class="hd-lbl">🚀 飞行粒子</span><span class="hd-val">{{ flyingFlights }}</span></div>
+            <div class="hud-row"><span class="hd-lbl">⚡ 调度延迟</span><span class="hd-val">{{ scheduleLatency }} ms</span></div>
+            <div class="hud-row"><span class="hd-lbl">📊 渲染 FPS</span><span class="hd-val">{{ fps }}</span></div>
+            <div class="hud-row"><span class="hd-lbl">🌍 当前视角</span><span class="hd-val">{{ viewLabel }}</span></div>
+          </div>
           <div class="legend-panel">
             <div class="legend-title">REGIONS</div>
             <div v-for="(c, r) in REGION_COLORS" :key="r" class="lg-row">
@@ -193,7 +205,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { ElMessage } from 'element-plus'
 import { AgentsApi } from '@/api/agents'
 import type { Metrics } from '@/types/agent'
@@ -201,6 +213,22 @@ import { REGION_COLORS, REGION_NAMES } from '@/utils/earth'
 import ThreeScene from '@/components/ThreeScene.vue'
 
 const agents = ref<Metrics[]>([])
+// 5 个测试节点固定顺序：node-1, node-2, node-3, node-4, node-5
+// 缺的会被过滤，保证地球显示顺序稳定
+const DEFAULT_ORDER = ['node-1', 'node-2', 'node-3', 'node-4', 'node-5']
+const displayAgents = computed(() => {
+  const byName = new Map(agents.value.map(a => [a.name, a]))
+  const ordered: Metrics[] = []
+  for (const n of DEFAULT_ORDER) {
+    const a = byName.get(n)
+    if (a) ordered.push(a)
+  }
+  // 追加非默认节点（防御性）
+  for (const a of agents.value) {
+    if (!DEFAULT_ORDER.includes(a.name)) ordered.push(a)
+  }
+  return ordered
+})
 const overview = ref<any>({})
 const sceneRef = ref<any>(null)
 const seenDecisionIds = new Set<string>()
@@ -210,6 +238,41 @@ const submitting = ref(false)
 const autoDemoing = ref(false)
 const seeding = ref(false)
 const logs = ref<{ ts: string; msg: string; type: string }[]>([])
+const viewPreset = ref<'globe' | 'china' | 'follow'>('china')
+const flyingFlights = ref(0)
+const scheduleLatency = ref(0)
+const fps = ref(60)
+const viewLabel = computed(() => ({ globe: '🌐 全球', china: '🇨🇳 中国', follow: '🎯 跟随' }[viewPreset.value]))
+let flightCounter = 0
+let fpsTimer: number | undefined
+let flightCleanTimer: number | undefined
+
+function applyViewPreset() {
+  if (!sceneRef.value) return
+  if (viewPreset.value === 'follow') {
+    if (activeNodeName.value) sceneRef.value.setFollowNode(activeNodeName.value)
+    else { viewPreset.value = 'china'; sceneRef.value.flyToPreset('china') }
+  } else {
+    sceneRef.value.flyToPreset(viewPreset.value)
+  }
+  pushLog('view → ' + viewLabel.value, 'info')
+}
+function spawnFlight(toName: string, kind: 'dispatch' | 'report' | 'retry' = 'dispatch') {
+  if (!sceneRef.value) return
+  const colors = { dispatch: 0x60a5fa, report: 0x10b981, retry: 0xef4444 }
+  sceneRef.value.scheduleFlightFromScheduler(toName, colors[kind], kind)
+  flyingFlights.value++
+  flightCounter++
+  const t0 = performance.now()
+  setTimeout(() => {
+    scheduleLatency.value = Math.round(performance.now() - t0)
+    setTimeout(() => flyingFlights.value = Math.max(0, flyingFlights.value - 1), 1200)
+  }, 1100)
+}
+function pulseNode(name: string, intensity: number) {
+  if (!sceneRef.value) return
+  sceneRef.value.setTrafficPulse(name, intensity)
+}
 
 const taskForm = ref({
   url: 'https://www.example.com/largefile.mp4',
@@ -249,7 +312,20 @@ function formatBytes(n: number) {
 
 function setActive(name: string) {
   activeNodeName.value = activeNodeName.value === name ? null : name
-  if (activeNodeName.value) pushLog('highlight node: ' + name, 'pick')
+  if (activeNodeName.value) {
+    pushLog('highlight node: ' + name, 'pick')
+    // 自动定位到该节点经纬度（同时支持 3D 节点点击与左侧列表点击）
+    const a = agents.value.find(x => x.name === name)
+    if (a && sceneRef.value) {
+      // 用户手动点选 → 直接飞向该节点（覆盖 auto-fit 状态）
+      const sc = sceneRef.value as any
+      if (typeof sc.flyToNode === 'function') sc.flyToNode(name)
+      else if (typeof sc.flyToLatLng === 'function') sc.flyToLatLng(a.lat, a.lng, 4.5)
+    }
+    if (viewPreset.value === 'follow') sceneRef.value?.setFollowNode(name)
+    // 流量脉冲反馈
+    if (a) pulseNode(name, a.cpu_percent)
+  }
 }
 
 function resetView() {
@@ -309,6 +385,13 @@ async function submitTask() {
     step.value = 2
     pushLog('task created id=' + taskId.slice(0, 18) + ' status=' + j.data.status, 'success')
     await watchTask(taskId)
+    // 任务完成后回程上报动画
+    if (activeNodeName.value) {
+      spawnFlight(activeNodeName.value, 'report')
+      // 流量脉冲
+      const a = agents.value.find(x => x.name === activeNodeName.value)
+      pulseNode(activeNodeName.value, a ? Math.min(100, a.cpu_percent + 10) : 60)
+    }
   } catch (e: any) {
     pushLog('failed: ' + e.message, 'error')
     ElMessage.error(e.message)
@@ -330,7 +413,11 @@ async function watchTask(taskId: string) {
       if (nodeName) {
         activeNodeName.value = nodeName
         step.value = 3
-        if (i === 0 || i === 4) pushLog('dispatcher picked ' + nodeName + ' asgn=' + asg.id.slice(0, 18), 'schedule')
+        if (i === 0) {
+          pushLog('dispatcher picked ' + nodeName + ' asgn=' + asg.id.slice(0, 18), 'schedule')
+          // 🛩️ 调度中心 → 节点 飞行动画
+          spawnFlight(nodeName, 'dispatch')
+        }
       }
     }
     if (t && t.status === 'succeeded') {
@@ -347,14 +434,17 @@ async function autoDemo() {
   if (autoDemoing.value) return
   autoDemoing.value = true
   const cases = [
-    { url: 'https://cdn.example.com/east.mp4', sizeMB: 4, replicas: 1, prefRegion: 'cn-east', label: 'east video' },
-    { url: 'https://cdn.example.com/north.mp4', sizeMB: 8, replicas: 2, prefRegion: 'cn-north', label: 'north live' },
-    { url: 'https://cdn.example.com/south.mp4', sizeMB: 3, replicas: 1, prefRegion: 'cn-south', label: 'south image' },
-    { url: 'https://cdn.example.com/global.mp4', sizeMB: 6, replicas: 2, prefRegion: 'global', label: 'global' },
-    { url: 'https://cdn.example.com/bigfile.zip', sizeMB: 10, replicas: 3, prefRegion: '', label: 'big file' }
+    { url: 'https://cdn.example.com/east.mp4',  sizeMB: 4,  replicas: 1, prefRegion: 'cn-east',  label: '华东短视频 4MB',     kind: 'dispatch' as const },
+    { url: 'https://cdn.example.com/north.mp4', sizeMB: 8,  replicas: 2, prefRegion: 'cn-north', label: '华北直播 8MB×2',      kind: 'dispatch' as const },
+    { url: 'https://cdn.example.com/south.mp4', sizeMB: 3,  replicas: 1, prefRegion: 'cn-south', label: '华南图床 3MB',         kind: 'dispatch' as const },
+    { url: 'https://cdn.example.com/global.mp4',sizeMB: 6,  replicas: 2, prefRegion: 'global',   label: '海外节点 6MB',         kind: 'dispatch' as const },
+    { url: 'https://cdn.example.com/big.zip',   sizeMB: 12, replicas: 3, prefRegion: '',         label: '大文件 多副本',        kind: 'dispatch' as const },
+    { url: 'https://cdn.example.com/retry.flv', sizeMB: 5,  replicas: 2, prefRegion: 'cn-east',  label: '重试场景',             kind: 'retry' as const },
+    { url: 'https://cdn.example.com/sync.mp4',  sizeMB: 7,  replicas: 2, prefRegion: 'cn-north', label: '多副本同步',           kind: 'dispatch' as const },
+    { url: 'https://cdn.example.com/final.apk', sizeMB: 9,  replicas: 1, prefRegion: 'cn-south', label: '完成上报',             kind: 'report' as const }
   ]
   step.value = 1
-  pushLog('auto demo start, 5 scenarios', 'info')
+  pushLog('🎬 auto demo start, ' + cases.length + ' scenarios', 'info')
   for (let i = 0; i < cases.length; i++) {
     const c = cases[i]
     pushLog('[' + (i+1) + '/' + cases.length + '] ' + c.label + ' ' + c.sizeMB + 'MB x' + c.replicas + ' pref=' + (c.prefRegion || 'any'))
@@ -362,10 +452,12 @@ async function autoDemo() {
     taskForm.value = { url: c.url, sizeMB: c.sizeMB, replicas: c.replicas, prefRegion: c.prefRegion }
     await submitTask()
     taskForm.value = old
+    // 演示完成后上报动画
+    if (c.kind === 'report' && activeNodeName.value) spawnFlight(activeNodeName.value, 'report')
     await new Promise(r => setTimeout(r, 1500))
   }
   step.value = 5
-  pushLog('auto demo done', 'success')
+  pushLog('🎬 auto demo done', 'success')
   autoDemoing.value = false
 }
 
@@ -398,11 +490,21 @@ async function pollDecisions() {
         const arr = Array.from(seenDecisionIds)
         seenDecisionIds = new Set(arr.slice(arr.length - 200))
       }
-      // 触发动画
+      // 触发动画：调度中心飞线 + 同/异地区分
       if (sceneRef.value && d.picks && d.picks.length > 0) {
         for (const p of d.picks) {
           const color = p.same_region_hit ? 0x10b981 : 0xfbbf24
-          try { sceneRef.value.animateNetworkPulse(p.node_name, p.node_name, color) } catch(e){}
+          try {
+            sceneRef.value.animateNetworkPulse(p.node_name, p.node_name, color)
+            // 调度中心 → 节点 飞行粒子（仅首次见到）
+            if (i < 3 && d.picks.length <= 3) {
+              const kind = p.same_region_hit ? 'dispatch' : 'retry'
+              spawnFlight(p.node_name, kind)
+            }
+            // 流量脉冲
+            const a = agents.value.find(x => x.name === p.node_name)
+            if (a) pulseNode(p.node_name, a.cpu_percent)
+          } catch(e){}
         }
       }
     }
@@ -411,9 +513,54 @@ async function pollDecisions() {
 
 onMounted(() => {
   pushLog('init: pull metrics from 5 agents')
+let autoFitDone = false
+  function flyToAgentsCenter() {
+    if (!sceneRef.value) return
+    const list = agents.value
+    if (list.length === 0) return
+    // 球面平均：用单位向量求和 → 取经纬
+    let sx = 0, sy = 0, sz = 0
+    for (const a of list) {
+      const lat = (a.lat * Math.PI) / 180
+      const lng = (a.lng * Math.PI) / 180
+      sx += Math.cos(lat) * Math.cos(lng)
+      sy += Math.cos(lat) * Math.sin(lng)
+      sz += Math.sin(lat)
+    }
+    sx /= list.length; sy /= list.length; sz /= list.length
+    const cLat = (Math.asin(sz) * 180) / Math.PI
+    const cLng = (Math.atan2(sy, sx) * 180) / Math.PI
+    // 视野半径 = 节点最大球面距离 → 决定相机距离
+    let maxAng = 0
+    for (const a of list) {
+      const dLat = (a.lat - cLat) * Math.PI / 180
+      const dLng = (a.lng - cLng) * Math.PI / 180
+      const ang = Math.sqrt(dLat * dLat + dLng * dLng * Math.cos(cLat * Math.PI / 180) ** 2)
+      if (ang > maxAng) maxAng = ang
+    }
+    const dist = Math.max(4, Math.min(11, 4 + maxAng * 4))
+    if (sceneRef.value && (sceneRef.value as any).flyToLatLng) {
+      ;(sceneRef.value as any).flyToLatLng(cLat, cLng, dist)
+      console.log('[AUTO-FIT] flyToLatLng lat=' + cLat.toFixed(2) + ' lng=' + cLng.toFixed(2) + ' dist=' + dist.toFixed(2) + ' nodes=' + list.length)
+    }
+    pushLog('auto-fit → (' + cLat.toFixed(1) + ',' + cLng.toFixed(1) + ') dist=' + dist.toFixed(1) + ' covers ' + list.length + ' nodes', 'info')
+  }
   AgentsApi.all().then(list => {
     agents.value = list
     pushLog('connected ' + list.length + ' nodes', 'success')
+    if (!autoFitDone && list.length > 0) {
+      autoFitDone = true
+      let tries = 0
+      const waitReady = window.setInterval(function() {
+        tries++
+        const sc = sceneRef.value
+        if (sc && sc.flyToLatLng) {
+          window.clearInterval(waitReady)
+          flyToAgentsCenter()
+        }
+        if (tries > 30) window.clearInterval(waitReady)
+      }, 100)
+    }
   })
   agentsTimer = window.setInterval(() => {
     AgentsApi.all().then(list => { agents.value = list })
@@ -423,11 +570,24 @@ onMounted(() => {
   // 每 2s 轮询决策 → 触发 3D 网络脉冲
   pollDecisions()
   decisionsTimer = window.setInterval(pollDecisions, 2000)
+  // FPS 采样
+  let lastT = performance.now(), frames = 0
+  fpsTimer = window.setInterval(() => {
+    const now = performance.now()
+    const fpsVal = Math.round(frames / ((now - lastT) / 1000))
+    fps.value = fpsVal
+    frames = 0; lastT = now
+  }, 1000)
+  function fpsCount() { frames++; requestAnimationFrame(fpsCount) }
+  fpsCount()
+  // 初始视图
+  setTimeout(() => applyViewPreset(), 600)
 })
 onBeforeUnmount(() => {
   if (agentsTimer) clearInterval(agentsTimer)
   if (overviewTimer) clearInterval(overviewTimer)
   if (decisionsTimer) clearInterval(decisionsTimer)
+  if (fpsTimer) clearInterval(fpsTimer)
 })
 </script>
 
@@ -501,4 +661,27 @@ onBeforeUnmount(() => {
 .log-item.pick .msg { color: #d97706; }
 .log-item.warn .msg { color: #ca8a04; }
 .empty { color: #cbd5e1; text-align: center; padding: 24px 0; font-size: 12px; }
+
+
+/* === HUD 实时仪表 === */
+.hud {
+  position: absolute; top: 8px; left: 8px;
+  background: rgba(15, 23, 42, 0.78);
+  backdrop-filter: blur(6px);
+  border: 1px solid rgba(96, 165, 250, 0.4);
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-family: ui-monospace, monospace;
+  z-index: 10;
+  pointer-events: none;
+  min-width: 170px;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.3);
+}
+.hud-row { display: flex; justify-content: space-between; gap: 12px; font-size: 11px; line-height: 18px; }
+.hd-lbl { color: #94a3b8; }
+.hd-val { color: #60a5fa; font-weight: 700; }
+
+/* === 视角预设按钮组 === */
+:deep(.el-radio-button__inner) { font-size: 11px !important; padding: 6px 10px !important; }
+
 </style>

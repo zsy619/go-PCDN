@@ -183,23 +183,175 @@
       </el-tab-pane>
 
       <el-tab-pane label="📈 收入趋势" name="trend">
+        <!-- 顶部汇总卡片 -->
+        <el-row :gutter="12" class="mb-12">
+          <el-col :span="5"><div class="rev-kpi">
+            <div class="rev-kpi-icon">💰</div>
+            <div class="rev-kpi-body">
+              <div class="rev-kpi-val">¥ {{ revKpi.total.toFixed(0) }}</div>
+              <div class="rev-kpi-lbl">总营收（{{ revenueMonth }} 月）</div>
+            </div>
+          </div></el-col>
+          <el-col :span="5"><div class="rev-kpi">
+            <div class="rev-kpi-icon">📈</div>
+            <div class="rev-kpi-body">
+              <div class="rev-kpi-val" :style="{color: revKpi.growth >= 0 ? '#10b981' : '#ef4444'}">{{ revKpi.growth >= 0 ? '+' : '' }}{{ revKpi.growth.toFixed(1) }}%</div>
+              <div class="rev-kpi-lbl">环比增长</div>
+            </div>
+          </div></el-col>
+          <el-col :span="5"><div class="rev-kpi">
+            <div class="rev-kpi-icon">✅</div>
+            <div class="rev-kpi-body">
+              <div class="rev-kpi-val" style="color:#10b981">{{ revKpi.paidRate.toFixed(1) }}%</div>
+              <div class="rev-kpi-lbl">收缴率</div>
+            </div>
+          </div></el-col>
+          <el-col :span="5"><div class="rev-kpi">
+            <div class="rev-kpi-icon">⭐</div>
+            <div class="rev-kpi-body">
+              <div class="rev-kpi-val">¥ {{ revKpi.topAmount.toFixed(0) }}</div>
+              <div class="rev-kpi-lbl">TOP 1 租户：{{ revKpi.topName }}</div>
+            </div>
+          </div></el-col>
+          <el-col :span="4"><div class="rev-kpi">
+            <div class="rev-kpi-icon">📊</div>
+            <div class="rev-kpi-body">
+              <div class="rev-kpi-val">¥ {{ revKpi.avgMonthly.toFixed(0) }}</div>
+              <div class="rev-kpi-lbl">月均营收</div>
+            </div>
+          </div></el-col>
+        </el-row>
+
+        <!-- 视图切换 -->
         <el-card shadow="hover">
           <template #header>
             <div class="card-header">
-              <span>📈 收入趋势（最近 6 个月）</span>
-              <span class="hint">按租户聚合</span>
+              <span>📈 收入趋势分析（最近 {{ revenueMonth }} 个月）</span>
+              <div style="display:flex;gap:8px;align-items:center">
+                <el-radio-group v-model="revenueMonth" size="small">
+                  <el-radio-button :value="6">6 月</el-radio-button>
+                  <el-radio-button :value="12">12 月</el-radio-button>
+                </el-radio-group>
+                <el-radio-group v-model="revenueView" size="small">
+                  <el-radio-button value="stacked">📊 堆叠柱</el-radio-button>
+                  <el-radio-button value="line">📈 折线趋势</el-radio-button>
+                  <el-radio-button value="pie">🥧 当月占比</el-radio-button>
+                  <el-radio-button value="growth">📋 增长率</el-radio-button>
+                </el-radio-group>
+              </div>
             </div>
           </template>
-          <div v-if="revenueByPeriod.length" class="revenue-chart">
+
+          <!-- 视图 1：堆叠柱状图 -->
+          <div v-if="revenueView === 'stacked'" class="revenue-chart">
             <div v-for="p in revenueByPeriod" :key="p.period" class="rv-col">
+              <div class="rv-total-hint">¥ {{ p.total.toFixed(0) }}</div>
               <div class="rv-bar-wrap">
-                <div v-for="t in p.tenants" :key="t.tenant_id" class="rv-seg" :style="{height: (t.amount/p.total*100) + '%', background: tenantColor(t.tenant_id)}" :title="t.tenant_name + ': ¥' + t.amount.toFixed(0)"></div>
+                <div v-for="t in p.tenants" :key="t.tenant_id" class="rv-seg" :style="{height: (t.amount/p.total*100) + '%', background: tenantColor(t.tenant_id)}" :title="t.tenant_name + ': ¥' + t.amount.toFixed(0)">
+                  <span v-if="t.amount / p.total > 0.15" class="rv-seg-lbl">¥{{ t.amount.toFixed(0) }}</span>
+                </div>
               </div>
-              <div class="rv-amt">¥ {{ p.total.toFixed(0) }}</div>
+              <div class="rv-paid-rate" :style="{color: p.paid_rate >= 95 ? '#10b981' : (p.paid_rate >= 60 ? '#f59e0b' : '#ef4444')}">{{ p.paid_rate.toFixed(0) }}%</div>
               <div class="rv-lbl">{{ p.period }}</div>
             </div>
           </div>
-          <el-empty v-else description="暂无账单数据" />
+
+          <!-- 视图 2：折线图 -->
+          <div v-else-if="revenueView === 'line'" class="line-chart">
+            <svg :viewBox="'0 0 ' + lineChartW + ' ' + lineChartH" preserveAspectRatio="none" class="line-svg">
+              <!-- 网格 -->
+              <line v-for="g in 5" :key="'g-' + g" :x1="60" :x2="lineChartW - 20" :y1="40 + (g-1)*((lineChartH-100)/4)" :y2="40 + (g-1)*((lineChartH-100)/4)" stroke="#f1f5f9" stroke-dasharray="2 4" />
+              <text v-for="g in 5" :key="'gl-' + g" :x="55" :y="44 + (g-1)*((lineChartH-100)/4)" font-size="10" fill="#94a3b8" text-anchor="end">¥{{ Math.round(lineMax * (5-g) / 4) }}</text>
+              <!-- 总收入线 -->
+              <polyline :points="linePointsTotal" fill="none" stroke="#3b82f6" stroke-width="2.5" />
+              <!-- 已收线 -->
+              <polyline :points="linePointsPaid" fill="none" stroke="#10b981" stroke-width="2.5" stroke-dasharray="6 3" />
+              <!-- 待收线 -->
+              <polyline :points="linePointsPending" fill="none" stroke="#f59e0b" stroke-width="2.5" stroke-dasharray="2 2" />
+              <!-- 节点圆点 -->
+              <circle v-for="(p, i) in revenueByPeriod" :key="'c-' + i" :cx="lineX(i)" :cy="lineYTotal(p)" r="4" fill="#3b82f6" />
+              <circle v-for="(p, i) in revenueByPeriod" :key="'cp-' + i" :cx="lineX(i)" :cy="lineYPaid(p)" r="3" fill="#10b981" />
+              <!-- X 轴标签 -->
+              <text v-for="(p, i) in revenueByPeriod" :key="'xl-' + i" :x="lineX(i)" :y="lineChartH - 20" font-size="10" fill="#64748b" text-anchor="middle">{{ p.period.slice(5) }}</text>
+            </svg>
+            <div class="line-legend">
+              <span><span class="dot" style="background:#3b82f6"></span>总营收</span>
+              <span><span class="dot" style="background:#10b981"></span>已收</span>
+              <span><span class="dot" style="background:#f59e0b"></span>待收</span>
+            </div>
+          </div>
+
+          <!-- 视图 3：饼图（当月各租户占比） -->
+          <div v-else-if="revenueView === 'pie'" class="pie-chart">
+            <svg :viewBox="'0 0 280 240'" class="pie-svg">
+              <g transform="translate(120, 120)">
+                <path v-for="(s, i) in pieSegments" :key="i" :d="s.path" :fill="s.color" stroke="#fff" stroke-width="2">
+                  <title>{{ s.name }}: ¥{{ s.amount.toFixed(0) }} ({{ s.pct.toFixed(1) }}%)</title>
+                </path>
+                <circle r="40" fill="#fff" />
+                <text y="-5" text-anchor="middle" font-size="13" fill="#64748b">当月总营收</text>
+                <text y="18" text-anchor="middle" font-size="20" font-weight="700" fill="#0f172a">¥ {{ pieTotal.toFixed(0) }}</text>
+              </g>
+            </svg>
+            <div class="pie-legend">
+              <div v-for="s in pieSegments" :key="s.id" class="pl-item">
+                <span class="pl-dot" :style="{background: s.color}"></span>
+                <span class="pl-name">{{ s.name }}</span>
+                <span class="pl-amt">¥ {{ s.amount.toFixed(0) }}</span>
+                <span class="pl-pct">{{ s.pct.toFixed(1) }}%</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 视图 4：增长率 -->
+          <div v-else-if="revenueView === 'growth'" class="growth-table">
+            <el-table :data="growthRows" stripe size="small">
+              <el-table-column prop="period" label="月份" width="120" />
+              <el-table-column label="总营收">
+                <template #default="{ row }">
+                  <span style="font-family:ui-monospace,monospace;font-weight:600">¥ {{ row.total.toFixed(0) }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="环比增长">
+                <template #default="{ row }">
+                  <span v-if="row.growth === null" style="color:#94a3b8">—</span>
+                  <span v-else :style="{color: row.growth >= 0 ? '#10b981' : '#ef4444', fontWeight: 700}">
+                    {{ row.growth >= 0 ? '↑' : '↓' }} {{ Math.abs(row.growth).toFixed(1) }}%
+                  </span>
+                </template>
+              </el-table-column>
+              <el-table-column label="趋势">
+                <template #default="{ row }">
+                  <div class="growth-bar">
+                    <div class="gb-fill" :style="{width: Math.min(Math.abs(row.growth||0)*5, 100) + '%', background: row.growth >= 0 ? '#10b981' : '#ef4444'}" v-if="row.growth !== null"></div>
+                    <span v-else style="color:#94a3b8;font-size:11px">首期</span>
+                  </div>
+                </template>
+              </el-table-column>
+              <el-table-column label="已收/总">
+                <template #default="{ row }">
+                  <span style="font-family:ui-monospace,monospace">¥ {{ row.paid.toFixed(0) }} / ¥ {{ row.total.toFixed(0) }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="收缴率">
+                <template #default="{ row }">
+                  <el-progress :percentage="row.total > 0 ? (row.paid/row.total*100) : 0" :stroke-width="8" :format="(p: number) => p.toFixed(0) + '%'" />
+                </template>
+              </el-table-column>
+            </el-table>
+          </div>
+
+          <el-empty v-if="!revenueByPeriod.length" description="暂无账单数据" />
+        </el-card>
+
+        <!-- 颜色图例 -->
+        <el-card shadow="hover" class="mt-12" v-if="revenueByPeriod.length">
+          <div class="rev-legend">
+            <span class="rl-title">租户图例：</span>
+            <span v-for="t in tenantLegend" :key="t.id" class="rl-item">
+              <span class="rl-dot" :style="{background: tenantColor(t.id)}"></span>{{ t.name }}<span class="rl-amt">¥ {{ t.total.toFixed(0) }}</span>
+            </span>
+          </div>
         </el-card>
       </el-tab-pane>
     </el-tabs>
@@ -380,14 +532,110 @@ const avgSLA = computed(() => {
   return arr.reduce((s, u) => s + u.success_rate, 0) / arr.length
 })
 
+const revenueView = ref<'stacked' | 'line' | 'pie' | 'growth'>('stacked')
+const revenueMonth = ref(6)
 const revenueByPeriod = computed(() => {
   const map: Record<string, any> = {}
   for (const b of allBills.value) {
-    if (!map[b.period]) map[b.period] = { period: b.period, total: 0, tenants: [] }
+    if (!map[b.period]) map[b.period] = { period: b.period, total: 0, paid: 0, pending: 0, paid_rate: 0, tenants: [] }
     map[b.period].total += b.total
+    if (b.status === 'paid') map[b.period].paid += b.total
+    else map[b.period].pending += b.total
     map[b.period].tenants.push({ tenant_id: b.tenant_id, tenant_name: b.tenant_name, amount: b.total })
   }
-  return Object.values(map).sort((a: any, b: any) => a.period.localeCompare(b.period))
+  for (const k of Object.keys(map)) {
+    map[k].paid_rate = map[k].total > 0 ? map[k].paid / map[k].total * 100 : 0
+  }
+  return Object.values(map).sort((a: any, b: any) => a.period.localeCompare(b.period)).slice(-revenueMonth.value)
+})
+
+// 顶部 KPI
+const revKpi = computed(() => {
+  const list = revenueByPeriod.value
+  const total = list.reduce((s, p) => s + p.total, 0)
+  const paid = list.reduce((s, p) => s + p.paid, 0)
+  // 环比：最后一期 vs 上一期
+  let growth = 0
+  if (list.length >= 2) {
+    const last = list[list.length-1].total
+    const prev = list[list.length-2].total
+    if (prev > 0) growth = (last - prev) / prev * 100
+  }
+  // 收缴率
+  const paidRate = total > 0 ? paid / total * 100 : 0
+  // TOP 1 租户
+  const tenantTotals: Record<string, { name: string; total: number }> = {}
+  for (const p of list) {
+    for (const t of p.tenants) {
+      if (!tenantTotals[t.tenant_id]) tenantTotals[t.tenant_id] = { name: t.tenant_name, total: 0 }
+      tenantTotals[t.tenant_id].total += t.amount
+    }
+  }
+  const top = Object.values(tenantTotals).sort((a, b) => b.total - a.total)[0] || { name: '—', total: 0 }
+  const avgMonthly = list.length ? total / list.length : 0
+  return { total, paid, growth, paidRate, topName: top.name, topAmount: top.total, avgMonthly, tenantTotals }
+})
+
+// 租户图例（按总营收排序）
+const tenantLegend = computed(() => {
+  const m = revKpi.value.tenantTotals
+  return Object.entries(m).map(([id, v]) => ({ id, name: v.name, total: v.total })).sort((a, b) => b.total - a.total)
+})
+
+// 折线图几何
+const lineChartW = 720
+const lineChartH = 320
+const lineMax = computed(() => Math.max(...revenueByPeriod.value.map(p => p.total), 1))
+function lineX(i: number) {
+  const n = revenueByPeriod.value.length
+  if (n <= 1) return 60
+  const usableW = lineChartW - 80
+  return 60 + (i / (n - 1)) * usableW
+}
+function lineYTotal(p: any) {
+  const usableH = lineChartH - 100
+  return 40 + (1 - p.total / lineMax.value) * usableH
+}
+function lineYPaid(p: any) {
+  const usableH = lineChartH - 100
+  return 40 + (1 - p.paid / lineMax.value) * usableH
+}
+const linePointsTotal = computed(() => revenueByPeriod.value.map((p, i) => lineX(i) + ',' + lineYTotal(p)).join(' '))
+const linePointsPaid = computed(() => revenueByPeriod.value.map((p, i) => lineX(i) + ',' + lineYPaid(p)).join(' '))
+const linePointsPending = computed(() => revenueByPeriod.value.map((p, i) => lineX(i) + ',' + (lineYTotal({total: p.pending} as any))).join(' '))
+
+// 饼图段（当月）
+const pieSegments = computed(() => {
+  const cur = revenueByPeriod.value[revenueByPeriod.value.length - 1]
+  if (!cur) return []
+  const segs: any[] = []
+  let start = -Math.PI / 2
+  for (const t of cur.tenants) {
+    const frac = t.amount / cur.total
+    const end = start + frac * 2 * Math.PI
+    const r = 90
+    const x1 = Math.cos(start) * r, y1 = Math.sin(start) * r
+    const x2 = Math.cos(end) * r, y2 = Math.sin(end) * r
+    const large = frac > 0.5 ? 1 : 0
+    const path = `M 0 0 L ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 ${large} 1 ${x2.toFixed(2)} ${y2.toFixed(2)} Z`
+    segs.push({ id: t.tenant_id, name: t.tenant_name, amount: t.amount, pct: frac * 100, color: tenantColor(t.tenant_id), path })
+    start = end
+  }
+  return segs
+})
+const pieTotal = computed(() => {
+  const cur = revenueByPeriod.value[revenueByPeriod.value.length - 1]
+  return cur ? cur.total : 0
+})
+
+// 增长率表
+const growthRows = computed(() => {
+  const list = revenueByPeriod.value
+  return list.map((p, i) => {
+    let growth: number | null = null
+    if (i > 0 && list[i-1].total > 0) growth = (p.total - list[i-1].total) / list[i-1].total * 100
+    return { period: p.period, total: p.total, paid: p.paid, growth }
+  })
 })
 
 const tenantFormVisible = ref(false)
@@ -584,4 +832,58 @@ onBeforeUnmount(() => { if (timer) clearInterval(timer) })
 .hist-fee { text-align: right; font-family: ui-monospace, monospace; }
 .hist-fee strong { font-size: 15px; color: #0f172a; }
 .hist-detail { font-size: 12px; }
+
+
+/* === 收入趋势 KPI === */
+.mb-12 { margin-bottom: 12px; }
+.mt-12 { margin-top: 12px; }
+.rev-kpi {
+  display: flex; gap: 10px; align-items: center;
+  background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+  color: #f8fafc; padding: 10px 12px; border-radius: 6px;
+  height: 64px;
+}
+.rev-kpi-icon { font-size: 24px; flex-shrink: 0; }
+.rev-kpi-body { flex: 1; min-width: 0; }
+.rev-kpi-val { font-size: 18px; font-weight: 800; font-family: ui-monospace, monospace; color: #10b981; }
+.rev-kpi-lbl { font-size: 10px; color: #94a3b8; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* === 视图 1：堆叠柱状图（保留+增强） === */
+.rv-total-hint { font-size: 11px; color: #64748b; font-family: ui-monospace, monospace; margin-bottom: 2px; }
+.rv-seg { position: relative; transition: opacity 0.15s; cursor: pointer; display: flex; align-items: center; justify-content: center; }
+.rv-seg:hover { opacity: 0.85; }
+.rv-seg-lbl { font-size: 9px; color: #fff; font-family: ui-monospace, monospace; font-weight: 700; text-shadow: 0 1px 2px rgba(0,0,0,0.3); }
+.rv-paid-rate { font-size: 11px; font-weight: 700; margin-top: 2px; }
+
+/* === 视图 2：折线图 === */
+.line-chart { padding: 16px 8px; }
+.line-svg { width: 100%; height: 280px; display: block; }
+.line-legend { display: flex; gap: 24px; justify-content: center; padding-top: 4px; font-size: 12px; color: #475569; }
+.line-legend .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 6px; vertical-align: middle; }
+
+/* === 视图 3：饼图 === */
+.pie-chart { display: flex; gap: 24px; padding: 16px; }
+.pie-svg { width: 280px; height: 240px; flex-shrink: 0; }
+.pie-legend { flex: 1; display: flex; flex-direction: column; gap: 6px; }
+.pl-item {
+  display: grid; grid-template-columns: 16px 1fr auto auto;
+  gap: 8px; align-items: center; padding: 6px 10px;
+  background: #f8fafc; border-radius: 4px; font-size: 12px;
+}
+.pl-dot { width: 12px; height: 12px; border-radius: 50%; }
+.pl-name { color: #334155; }
+.pl-amt { font-family: ui-monospace, monospace; color: #0f172a; font-weight: 600; }
+.pl-pct { font-family: ui-monospace, monospace; color: #64748b; min-width: 48px; text-align: right; }
+
+/* === 视图 4：增长率 === */
+.growth-bar { width: 100%; height: 8px; background: #f1f5f9; border-radius: 4px; overflow: hidden; }
+.gb-fill { height: 100%; border-radius: 4px; transition: width 0.4s ease; }
+
+/* === 租户图例 === */
+.rev-legend { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
+.rl-title { font-weight: 700; color: #475569; font-size: 12px; }
+.rl-item { display: inline-flex; gap: 6px; align-items: center; font-size: 12px; padding: 4px 8px; background: #f8fafc; border-radius: 4px; }
+.rl-dot { width: 10px; height: 10px; border-radius: 50%; }
+.rl-amt { font-family: ui-monospace, monospace; color: #64748b; margin-left: 4px; }
+
 </style>

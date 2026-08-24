@@ -128,7 +128,20 @@ type InterPulse = { line: THREE.Line; born: number; life: number; mat: THREE.Lin
 const interPulses: InterPulse[] = []
 const PULSE_LIFE = 2.0  // 秒
 let nextInterPulse = 0  // 下一次生成节点间脉冲的时间戳
-const clock = new THREE.Clock()
+// 自实现 clock（避免 THREE.Clock deprecation warning）
+const clock = (() => {
+  const start = performance.now()
+  let prev = start
+  return {
+    getElapsedTime: () => (performance.now() - start) / 1000,
+    getDelta: () => {
+      const now = performance.now()
+      const d = (now - prev) / 1000
+      prev = now
+      return d
+    }
+  }
+})()
 
 // === M5 新增：状态声明 ===
 // (1) 调度中心增强（金字塔 + 光柱 + 跟随环）
@@ -1493,6 +1506,105 @@ function flyToDefault() {
   flyStart = clock.getElapsedTime()
 }
 
+
+
+// ============ M7 边缘计算 3D 演示增强 ============
+
+/**
+ * 视角预设：'globe' | 'china' | 'follow'
+ */
+let activeViewPreset: 'globe' | 'china' | 'follow' = 'china'
+function flyToPreset(preset: 'globe' | 'china' | 'follow') {
+  activeViewPreset = preset
+  if (preset === 'globe') flyToDefault()
+  else if (preset === 'china') flyToLatLng(35, 105, 5.5)
+  // 'follow' 由 setFollowNode 处理
+}
+
+/**
+ * 跟随指定节点（OrbitControls.target = 节点位置）
+ */
+let followNodeName: string | null = null
+function setFollowNode(name: string | null) {
+  followNodeName = name
+  if (name) {
+    const a = props.agents.find(x => x.name === name)
+    if (a) flyToLatLng(a.lat, a.lng, 4)
+  }
+}
+
+/**
+ * 调度飞行：从调度中心 → 节点的大圆弧粒子流
+ * kind: dispatch(任务下发)/report(完成上报)/retry(重试)
+ */
+function scheduleFlightFromScheduler(toName: string, color = 0x60a5fa, kind: 'dispatch' | 'report' | 'retry' = 'dispatch') {
+  const a = props.agents.find(x => x.name === toName)
+  if (!a) return
+  // 调度中心位置（复用 createScheduler 中 lat=39.9, lng=116.4）
+  const start = latLngToVec3(39.9, 116.4, EARTH_R)
+  const end = latLngToVec3(a.lat, a.lng, EARTH_R)
+  // 沿大圆弧 30 段，每段一个 Mesh
+  const segs = 30
+  const points: THREE.Vector3[] = []
+  for (let i = 0; i <= segs; i++) {
+    const t = i / segs
+    // slerp
+    const a1 = start.clone().normalize()
+    const a2 = end.clone().normalize()
+    const omega = Math.acos(Math.max(-1, Math.min(1, a1.dot(a2))))
+    const sinO = Math.sin(omega) || 1e-6
+    const s1 = Math.sin((1 - t) * omega) / sinO
+    const s2 = Math.sin(t * omega) / sinO
+    const v = a1.multiplyScalar(s1).add(a2.multiplyScalar(s2)).normalize().multiplyScalar(EARTH_R * 1.05)
+    points.push(v)
+  }
+  const geo = new THREE.BufferGeometry().setFromPoints(points)
+  const colorByKind = kind === 'dispatch' ? color : (kind === 'report' ? 0x10b981 : 0xef4444)
+  const mat = new THREE.LineBasicMaterial({ color: colorByKind, transparent: true, opacity: 0.85, linewidth: 2 })
+  const line = new THREE.Line(geo, mat)
+  scene.add(line)
+  // 沿线 1 个移动粒子
+  const particleGeo = new THREE.SphereGeometry(0.04, 8, 8)
+  const particleMat = new THREE.MeshBasicMaterial({ color: colorByKind, transparent: true, opacity: 1 })
+  const particle = new THREE.Mesh(particleGeo, particleMat)
+  scene.add(particle)
+  const startTime = performance.now()
+  const duration = 1200 // 1.2s
+  const tick = () => {
+    const elapsed = performance.now() - startTime
+    const t = Math.min(1, elapsed / duration)
+    // ease-out
+    const te = 1 - Math.pow(1 - t, 2)
+    const idx = Math.floor(te * (points.length - 1))
+    particle.position.copy(points[idx])
+    particleMat.opacity = 1 - t * 0.3
+    if (t < 1) {
+      requestAnimationFrame(tick)
+    } else {
+      scene.remove(line)
+      scene.remove(particle)
+      geo.dispose(); mat.dispose(); particleGeo.dispose(); particleMat.dispose()
+    }
+  }
+  tick()
+}
+
+/**
+ * 流量强度脉冲：节点周围 1-2 个扩散波纹
+ */
+function setTrafficPulse(name: string, intensity: number /* 0-100 */) {
+  if (!nodeMarkers[name]) return
+  const marker = nodeMarkers[name]
+  // 颜色：低→绿 中→黄 高→红
+  const color = intensity < 50 ? 0x10b981 : (intensity < 80 ? 0xf59e0b : 0xef4444)
+  // 节点尺寸微调
+  const baseScale = 1 + intensity / 100 * 0.6
+  // 缩放整个 group（含光柱 + 光环）
+  marker.group.scale.setScalar(baseScale)
+  // 触发波纹（已有 spawnWaveRings）
+  if (marker.pos) spawnWaveRings(marker.pos.clone(), color)
+}
+
 // 暴露给父组件的方法（通过 defineExpose）
 defineExpose({
   flyToLatLng,
@@ -1508,7 +1620,11 @@ defineExpose({
   // M5 新增：手动触发一帧渲染（保留暴露接口）
   render: () => {
     if (renderer && scene && camera) renderer.render(scene, camera)
-  }
+  },
+  flyToPreset,
+  setFollowNode,
+  scheduleFlightFromScheduler,
+  setTrafficPulse,
 })
 
 // ============== 事件 ==============

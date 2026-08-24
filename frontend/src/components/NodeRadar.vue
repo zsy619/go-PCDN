@@ -77,7 +77,9 @@ const dataValues = computed(() => {
 
 const total = computed(() => {
   if (!props.score) return 0
-  return props.score.total
+  // 防御：API 返回的 score 对象可能缺字段
+  const v = props.score.total
+  return typeof v === 'number' ? v : 0
 })
 
 function angle(i: number) { return -Math.PI / 2 + (i * 2 * Math.PI) / axes.length }

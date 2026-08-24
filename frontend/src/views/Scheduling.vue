@@ -7,8 +7,9 @@
       </div>
       <div class="header-right">
         <el-tag type="success" effect="dark" round>● {{ agents.length }} NODES</el-tag>
-        <el-tag type="warning" effect="dark" round>⚡ {{ decisions.length }} RECENT</el-tag>
+        <el-tag type="warning" effect="dark" round>⚡ {{ filteredDecisions.length }} / {{ stats.total_decisions }} RECENT</el-tag>
         <el-tag type="primary" effect="dark" round>📦 {{ stats.total_decisions }} TOTAL</el-tag>
+        <el-button size="small" type="success" :loading="seeding" @click="seedData">⚡注入历史</el-button>
         <el-button size="small" type="primary" :loading="loading" @click="refreshAll">🔄 刷新</el-button>
       </div>
     </div>
@@ -69,8 +70,12 @@
                   <el-option label="仅成功" value="picked" />
                   <el-option label="仅失败" value="missed" />
                 </el-select>
+                <el-select v-model="filterTenant" placeholder="租户" clearable size="small" style="width:130px" filterable>
+                  <el-option label="全部" value="" />
+                  <el-option v-for="t in tenants" :key="t.id" :label="t.name" :value="t.id" />
+                </el-select>
                 <el-input v-model="filterText" placeholder="任务ID" clearable size="small" style="width:140px" />
-                <span class="hint">{{ filteredDecisions.length }} / {{ decisions.length }}</span>
+                <span class="hint">{{ filteredDecisions.length }} / {{ stats.total_decisions }} 总</span>
               </div>
             </div>
           </template>
@@ -133,6 +138,69 @@
             </div>
           </div>
         </el-card>
+
+        <!-- ===== 时间线趋势 ===== -->
+        <el-card shadow="hover" class="mt-14">
+          <template #header>
+            <div class="card-header">
+              <span>📈 调度时间线趋势（{{ timelineHours }}h 分桶）</span>
+              <el-radio-group v-model="timelineHours" size="small" @change="loadTimeline">
+                <el-radio-button :value="6">6h</el-radio-button>
+                <el-radio-button :value="24">24h</el-radio-button>
+                <el-radio-button :value="48">48h</el-radio-button>
+                <el-radio-button :value="168">7d</el-radio-button>
+              </el-radio-group>
+            </div>
+          </template>
+          <div class="timeline-chart">
+            <div v-for="p in timelinePoints" :key="p.bucket" class="tl-bar-wrap" :title="p.bucket">
+              <div class="tl-stack">
+                <div class="tl-stack-fail" :style="{ height: ((p.total - p.succeeded) / maxBucket(p.total)) * 100 + '%' }" v-if="p.total - p.succeeded > 0"></div>
+                <div class="tl-stack-ok" :style="{ height: (p.succeeded / maxBucket(p.total)) * 100 + '%' }" v-if="p.succeeded > 0"></div>
+              </div>
+              <div class="tl-bar-count">{{ p.total }}</div>
+              <div class="tl-bar-label">{{ formatBucket(p.bucket) }}</div>
+            </div>
+            <div v-if="!timelinePoints.length" class="empty">
+              <el-empty description="暂无分桶数据" />
+            </div>
+          </div>
+          <div class="timeline-legend">
+            <span><span class="dot" style="background:#10b981"></span>成功 {{ timelineSumOk }}</span>
+            <span><span class="dot" style="background:#ef4444"></span>失败 {{ timelineSumFail }}</span>
+            <span><span class="dot" style="background:#94a3b8"></span>平均分 {{ timelineAvgScore }}</span>
+          </div>
+        </el-card>
+
+        <!-- ===== 跳过原因 Top ===== -->
+        <el-card shadow="hover" class="mt-14">
+          <template #header>
+            <div class="card-header">
+              <span>❌ 跳过原因 Top {{ skipReasons.length }}（最近 {{ reasonsHours }}h）</span>
+              <div class="filter-row">
+                <el-radio-group v-model="reasonsHours" size="small" @change="loadReasons">
+                  <el-radio-button :value="1">1h</el-radio-button>
+                  <el-radio-button :value="6">6h</el-radio-button>
+                  <el-radio-button :value="24">24h</el-radio-button>
+                  <el-radio-button :value="168">7d</el-radio-button>
+                </el-radio-group>
+              </div>
+            </div>
+          </template>
+          <div class="reason-list">
+            <div v-for="(r, i) in skipReasons" :key="r.reason" class="reason-row">
+              <span class="r-no">{{ i + 1 }}</span>
+              <span class="r-label" :title="r.reason">{{ r.reason }}</span>
+              <div class="r-bar">
+                <div class="r-fill" :style="{ width: reasonBarWidth(r.count) + '%' }"></div>
+              </div>
+              <span class="r-count">{{ r.count }}</span>
+            </div>
+            <div v-if="!skipReasons.length" class="empty">
+              <el-empty description="暂无跳过原因" />
+            </div>
+          </div>
+        </el-card>
       </el-col>
 
       <el-col :span="10">
@@ -145,7 +213,7 @@
             </div>
           </template>
           <div class="rank-table">
-            <div v-for="(n, i) in stats.top_picked_nodes" :key="n.node_id" class="rank-row">
+            <div v-for="(n, i) in stats.top_picked_nodes" :key="n.node_id" class="rank-row" @click="openNodeHistory(n.node_id, n.node_name)" title="点击查看该节点历史决策">
               <span class="rk-no">{{ i + 1 }}</span>
               <span class="rk-region" :style="{ background: regionColor(n.region) }"></span>
               <span class="rk-name">{{ n.node_name }}</span>
@@ -194,6 +262,51 @@
             </ul>
           </div>
         </el-card>
+
+        <!-- ===== 节点历史决策 dialog ===== -->
+        <el-dialog v-model="nodeHistoryVisible" :title="'节点历史 · ' + nodeHistory.node_id" width="780px" top="5vh">
+          <div v-loading="nodeHistoryLoading">
+            <el-table :data="nodeHistory.list" stripe size="small" max-height="500">
+              <el-table-column label="时间" width="150">
+                <template #default="{ row }">
+                  <span style="font-family:ui-monospace,monospace;font-size:11px">{{ formatTime(row.created_at) }}</span>
+                </template>
+              </el-table-column>
+              <el-table-column label="任务ID" width="120">
+                <template #default="{ row }">{{ (row.task_id || '').slice(0, 14) }}</template>
+              </el-table-column>
+              <el-table-column label="租户" width="100">
+                <template #default="{ row }">
+                  <el-tag size="small" :type="row.tenant_id ? 'success' : 'info'">{{ row.tenant_id || '无' }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="地域" width="80">
+                <template #default="{ row }">
+                  <el-tag size="small" :type="regionTagType(row.pref_region)" effect="plain">{{ regionLabel(row.pref_region) }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="结果" width="70">
+                <template #default="{ row }">
+                  <el-tag size="small" :type="row.result === 'ok' ? 'success' : 'danger'">{{ row.result }}</el-tag>
+                </template>
+              </el-table-column>
+              <el-table-column label="候选/选中">
+                <template #default="{ row }">
+                  <span>{{ row.candidates }} 候选 / </span>
+                  <strong style="color:#10b981">{{ row.picked_count }} 选中</strong>
+                  <span style="color:#94a3b8"> / Top </span>
+                  <strong>{{ row.top_score?.toFixed(2) }}</strong>
+                </template>
+              </el-table-column>
+              <el-table-column label="耗时" width="70">
+                <template #default="{ row }">{{ row.duration_ms }}ms</template>
+              </el-table-column>
+            </el-table>
+            <div v-if="!nodeHistory.list.length && !nodeHistoryLoading" class="empty">
+              <el-empty description="该节点暂无历史决策" />
+            </div>
+          </div>
+        </el-dialog>
 
         <!-- ===== 待调度任务 ===== -->
         <el-card shadow="hover" class="mt-14">
@@ -302,6 +415,7 @@ const activeTasks = ref<any[]>([])
 const loading = ref(false)
 const detailVisible = ref(false)
 const detail = ref<any>(null)
+const tenants = ref<{ id: string; name: string }[]>([])
 
 const stats = ref({
   total_decisions: 0,
@@ -318,22 +432,32 @@ const REGIONS = ['cn-east', 'cn-south', 'cn-north', 'global']
 const filterRegion = ref('')
 const filterStatus = ref('')
 const filterText = ref('')
+const filterTenant = ref('')
+const timelineHours = ref(24)
+const timelinePoints = ref<any[]>([])
+const reasonsHours = ref(24)
+const skipReasons = ref<any[]>([])
+const seeding = ref(false)
+const nodeHistoryVisible = ref(false)
+const nodeHistory = ref<{ node_id: string; list: any[] }>({ node_id: '', list: [] })
+const nodeHistoryLoading = ref(false)
 
 let agentsTimer: number | undefined
 let decisionsTimer: number | undefined
 let statsTimer: number | undefined
 
-function scoreOf(name: string) {
+function scoreOf(name: string): any {
+  // 返回完整的 ScoreBreakdown 对象（而非数字），让 NodeRadar 渲染 breakdown
   for (let i = decisions.value.length - 1; i >= 0; i--) {
     const d = decisions.value[i]
     for (const p of d.picks || []) {
-      if (p.node_name === name) return p.total || p.score || 0
+      if (p.node_name === name) return p
     }
     for (const p of d.skipped || []) {
-      if (p.node_name === name) return p.total || p.score || 0
+      if (p.node_name === name) return p
     }
   }
-  return 0
+  return null
 }
 
 function isPicked(name: string) {
@@ -415,11 +539,21 @@ function barWidth(n: number) {
 
 // 过滤
 const filteredDecisions = computed(() => {
-  let list = decisions.value.slice().reverse()
+  // 合并：DB 持久化 + 内存最近；DB 优先（包含历史完整数据）
+  const dbIds = new Set(persistentDecisions.value.map((d: any) => d.id))
+  const memNew = decisions.value.filter((d: any) => !d.id || !dbIds.has(d.id))
+  let list = [...persistentDecisions.value, ...memNew]
+  // DB 数据按时间倒序；内存数据 append 到最前（最新）
+  list = list.slice().sort((a: any, b: any) => {
+    const ta = a.created_at || a.at || ''
+    const tb = b.created_at || b.at || ''
+    return tb.localeCompare(ta)
+  })
   if (filterRegion.value) list = list.filter(d => d.pref_region === filterRegion.value)
   if (filterText.value) list = list.filter(d => (d.task_id || '').includes(filterText.value))
   if (filterStatus.value === 'picked') list = list.filter(d => (d.picked_count || d.picks?.length || 0) > 0)
   if (filterStatus.value === 'missed') list = list.filter(d => (d.picked_count || d.picks?.length || 0) === 0)
+  if (filterTenant.value) list = list.filter(d => d.tenant_id === filterTenant.value)
   return list
 })
 
@@ -437,6 +571,59 @@ async function openDecision(d: any) {
   }
 }
 
+async function loadTimeline() {
+  try {
+    const r: any = await DecisionsApi.timeline(timelineHours.value)
+    timelinePoints.value = r.points || []
+  } catch (e) { /* ignore */ }
+}
+async function loadReasons() {
+  try {
+    const r: any = await DecisionsApi.reasons(reasonsHours.value, 10)
+    skipReasons.value = r.reasons || []
+  } catch (e) { /* ignore */ }
+}
+function maxBucket(n: number) { return Math.max(n, 1) }
+function formatBucket(b: string) {
+  if (!b || b.length < 10) return b
+  return b.slice(8, 10) + ':00'
+}
+function reasonBarWidth(n: number) {
+  const max = skipReasons.value[0]?.count || 1
+  return Math.round((n / max) * 100)
+}
+const timelineSumOk = computed(() => timelinePoints.value.reduce((a, p) => a + (p.succeeded || 0), 0))
+const timelineSumFail = computed(() => timelinePoints.value.reduce((a, p) => a + ((p.total || 0) - (p.succeeded || 0)), 0))
+const timelineAvgScore = computed(() => {
+  const ps = timelinePoints.value.filter(p => p.avg_top_score > 0)
+  if (!ps.length) return '0.00'
+  return (ps.reduce((a, p) => a + p.avg_top_score, 0) / ps.length).toFixed(2)
+})
+async function seedData() {
+  seeding.value = true
+  try {
+    const r: any = await DecisionsApi.seed(200, 48)
+    ElMessage.success('注入历史决策 ' + r.created + ' 条')
+    await Promise.all([loadTimeline(), loadReasons(), refreshAll()])
+  } catch (e: any) {
+    ElMessage.error(e.message || '注入失败')
+  } finally {
+    seeding.value = false
+  }
+}
+async function openNodeHistory(nodeId: string, nodeName: string) {
+  nodeHistoryVisible.value = true
+  nodeHistoryLoading.value = true
+  nodeHistory.value = { node_id: nodeName + ' (' + nodeId + ')', list: [] }
+  try {
+    const r: any = await DecisionsApi.nodeHistory(nodeId, 30)
+    nodeHistory.value = { node_id: nodeName + ' (' + nodeId + ')', list: r.list || [] }
+  } catch (e: any) {
+    ElMessage.error(e.message || '查询失败')
+  } finally {
+    nodeHistoryLoading.value = false
+  }
+}
 async function refreshAll() {
   loading.value = true
   try {
@@ -449,11 +636,15 @@ async function refreshAll() {
       fetch('/api/v1/decisions?limit=100', { headers: { 'X-PCDN-Token': 'admin-demo-token' } }).then(r => r.json()).then(j => j.data),
     ])
     agents.value = list
+    // 拉取租户用于过滤
+    try { const tl: any = await fetch('/api/v1/billing/tenants', { headers: { 'X-PCDN-Token': 'admin-demo-token' } }).then(r => r.json()); tenants.value = (tl.data || []).map((x: any) => ({ id: x.id, name: x.name })) } catch {}
     decisions.value = decs
     overview.value = ov
     activeTasks.value = tasks.filter((t: any) => t.status === 'pending' || t.status === 'dispatching' || t.status === 'running')
     stats.value = s || stats.value
     persistentDecisions.value = pd?.list || []
+    // 并行加载时间线 + 跳过原因
+    Promise.all([loadTimeline(), loadReasons()]).catch(() => {})
   } catch (e: any) {
     ElMessage.error(e.message)
   } finally {
@@ -611,5 +802,66 @@ onBeforeUnmount(() => {
 
 .mono { font-family: ui-monospace, monospace; font-size: 11px; }
 .muted { color: #94a3b8; font-size: 10px; margin-left: 6px; }
+
+
+/* === 时间线趋势 === */
+.timeline-chart {
+  display: flex; gap: 2px; align-items: flex-end;
+  height: 160px; padding: 8px 4px 0; overflow-x: auto;
+  border-bottom: 1px dashed #e2e8f0;
+}
+.tl-bar-wrap {
+  display: flex; flex-direction: column; align-items: center;
+  min-width: 28px; flex: 0 0 auto; height: 100%;
+  cursor: pointer; transition: opacity 0.15s;
+}
+.tl-bar-wrap:hover { opacity: 0.8; }
+.tl-stack {
+  width: 18px; height: 100px; display: flex; flex-direction: column-reverse;
+  border-radius: 3px 3px 0 0; overflow: hidden; background: #f1f5f9;
+}
+.tl-stack-ok { background: #10b981; }
+.tl-stack-fail { background: #ef4444; }
+.tl-bar-count { font-size: 10px; color: #64748b; font-family: ui-monospace, monospace; margin-top: 2px; }
+.tl-bar-label { font-size: 9px; color: #94a3b8; margin-top: 1px; }
+.timeline-legend {
+  display: flex; gap: 16px; padding-top: 8px;
+  font-size: 11px; color: #64748b;
+}
+.timeline-legend .dot {
+  display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px;
+}
+
+/* === 跳过原因 Top === */
+.reason-list { padding: 4px 0; }
+.reason-row {
+  display: grid; grid-template-columns: 24px 140px 1fr 60px;
+  gap: 8px; align-items: center; padding: 6px 0; font-size: 12px;
+  border-bottom: 1px dashed #f1f5f9;
+}
+.reason-row:hover { background: #f8fafc; }
+.reason-row .r-no {
+  width: 20px; height: 20px; border-radius: 50%;
+  background: #f1f5f9; color: #475569; font-weight: 700;
+  display: flex; align-items: center; justify-content: center; font-size: 10px;
+  font-family: ui-monospace, monospace;
+}
+.reason-row .r-label { color: #334155; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.reason-row .r-bar { height: 8px; background: #f1f5f9; border-radius: 4px; overflow: hidden; }
+.reason-row .r-fill {
+  height: 100%; background: linear-gradient(90deg, #ef4444 0%, #f59e0b 100%);
+  transition: width 0.4s ease;
+}
+.reason-row .r-count {
+  font-family: ui-monospace, monospace; font-weight: 700;
+  color: #ef4444; text-align: right;
+}
+
+/* === rank-row hover === */
+.rank-row { cursor: pointer; transition: background 0.15s; }
+.rank-row:hover { background: #f8fafc; }
+
+/* === 节点命中榜点击 hint === */
+
 </style>
 
