@@ -10,6 +10,7 @@ backend/agent
 *.so.*
 *.dylib
 vendor/
+backend/go.sum
 *.test
 *.out
 *.prof
@@ -141,3 +142,4 @@ docs/_build/
 site/
 .docusaurus/
 .cache-loader/
+backend/go.sum
