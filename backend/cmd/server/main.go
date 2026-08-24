@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/signal"
@@ -49,8 +50,8 @@ func main() {
 	billSvc := service.NewBillingService(st)
 
 	// HTTP 处理器
-	nh := handler.NewNodeHandler(nodeSvc)
-	th := handler.NewTaskHandler(taskSvc)
+	nh := handler.NewNodeHandler(nodeSvc, st)
+	th := handler.NewTaskHandler(taskSvc, gs)
 	sh := handler.NewStatsHandler(st, nil) // 占位，启动后注入
 	bh := handler.NewBillingHandler(billSvc)
 	dh := handler.NewDecisionHandler(st)
@@ -98,6 +99,23 @@ func main() {
 		}
 	}()
 
+	// 决策小时分桶回填（每 5 分钟滚动过去 48 小时）
+	go func() {
+		t := time.NewTicker(5 * time.Minute)
+		defer t.Stop()
+		refillAssignmentBuckets(gs)
+		refillDecisionBuckets(gs)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				refillAssignmentBuckets(gs)
+		refillDecisionBuckets(gs)
+			}
+		}
+	}()
+
 	// 优雅退出
 	go func() {
 		sig := make(chan os.Signal, 1)
@@ -136,3 +154,99 @@ func seedTenants(st store.Store) {
 	}
 }
 
+
+
+// refillDecisionBuckets 按小时分桶聚合过去 48h 的决策，写入 cdn_decision_buckets
+func mustJSON(v any) []byte {
+	b, _ := json.Marshal(v)
+	return b
+}
+
+func refillDecisionBuckets(gs *store.GormStore) {
+	rawDB := gs.RawDB()
+	from := time.Now().UTC().Add(-48 * time.Hour)
+	// 删旧
+	rawDB.Exec("DELETE FROM cdn_decision_buckets WHERE bucket >= ?", from.UTC().Format("2006010215"))
+	// 拉取
+	type row struct {
+		ID         uint64
+		Bucket     string
+		Result     string
+		TopScore   float64
+		PickedCnt  int
+		Candidates int
+		Region     string
+	}
+	var rows []row
+	rawDB.Table("cdn_decisions").
+		Select("id, DATE_FORMAT(created_at, '%Y%m%d%H') AS bucket, result, top_score, picked_count AS picked_cnt, candidates, pref_region AS region").
+		Where("created_at >= ?", from).
+		Scan(&rows)
+	bucket := map[string]*model.DecisionBucket{}
+	for _, r := range rows {
+		b, ok := bucket[r.Bucket]
+		if !ok {
+			b = &model.DecisionBucket{Bucket: r.Bucket, ByRegionJSON: "{}"}
+			bucket[r.Bucket] = b
+		}
+		b.Total++
+		if r.Result == "ok" { b.Succeeded++ }
+		b.AvgTopScore += r.TopScore
+		b.AvgCandidates += float64(r.Candidates)
+		b.AvgPicked += float64(r.PickedCnt)
+		// 地域分布
+		var byRegion map[string]int
+		_ = json.Unmarshal([]byte(b.ByRegionJSON), &byRegion)
+		if byRegion == nil { byRegion = map[string]int{} }
+		byRegion[r.Region]++
+		b.ByRegionJSON = string(mustJSON(byRegion))
+	}
+	for _, b := range bucket {
+		if b.Total > 0 {
+			b.AvgTopScore /= float64(b.Total)
+			b.AvgCandidates /= float64(b.Total)
+			b.AvgPicked /= float64(b.Total)
+		}
+		_ = gs.UpsertDecisionBucket(b)
+	}
+}
+
+
+// refillAssignmentBuckets 按小时分桶聚合节点的 Assignment，写入 cdn_assignment_buckets
+func refillAssignmentBuckets(gs *store.GormStore) {
+	rawDB := gs.RawDB()
+	from := time.Now().UTC().Add(-48 * time.Hour)
+	rawDB.Exec("DELETE FROM cdn_assignment_buckets WHERE bucket >= ?", from.UTC().Format("2006010215"))
+	type row struct {
+		NodeID     string
+		Bucket     string
+		Status     string
+		Duration   int64
+		Bytes      int64
+	}
+	var rows []row
+	rawDB.Table("cdn_assignments").
+		Select("node_id AS node_id, DATE_FORMAT(created_at, '%Y%m%d%H') AS bucket, status, duration_ms AS duration, reported_bytes AS bytes").
+		Where("created_at >= ?", from).
+		Scan(&rows)
+	bk := map[string]*model.AssignmentBucket{}
+	for _, r := range rows {
+		k := r.NodeID + "|" + r.Bucket
+		b, ok := bk[k]
+		if !ok {
+			b = &model.AssignmentBucket{NodeID: r.NodeID, Bucket: r.Bucket}
+			bk[k] = b
+		}
+		b.Total++
+		switch model.AssignmentStatus(r.Status) {
+		case model.AsgnDone: b.Succeeded++
+		case model.AsgnFailed: b.Failed++
+		}
+		if r.Duration > 0 { b.AvgDurationMs += float64(r.Duration) }
+		b.Bytes += r.Bytes
+	}
+	for _, b := range bk {
+		if b.Total > 0 { b.AvgDurationMs /= float64(b.Total) }
+		_ = gs.UpsertAssignmentBucket(b)
+	}
+}

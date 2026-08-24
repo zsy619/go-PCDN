@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"strings"
 	"encoding/json"
 	"sort"
 	"sync"
@@ -62,8 +63,39 @@ func (s *Scheduler) recordDecision(log DecisionLog) {
 		if len(log.Picks) > 0 {
 			top = log.Picks[0].Total
 		}
+		// 选中节点 ID 列表（逗号分隔，便于 LIKE 查询）
+		nodeIDs := make([]string, 0, len(log.Picks))
+		for _, p := range log.Picks {
+			nodeIDs = append(nodeIDs, p.NodeID)
+		}
+		// 跳过原因统计
+		reasonCnt := map[string]int{}
+		for _, sk := range scoreEntriesFromLog(log.Skipped, false) {
+			reasonCnt[sk.Reason]++
+		}
+		reasonJSON, _ := json.Marshal(reasonCnt)
+		// 分数离散度 = top - 最低分
+		spread := 0.0
+		minS := top
+		for _, sk := range log.Skipped {
+			if sk.Total < minS { minS = sk.Total }
+		}
+		if minS < top { spread = top - minS }
+		// 结果分类
+		result := "ok"
+		if len(log.Picks) == 0 && len(log.Skipped) == 0 {
+			result = "no_candidates"
+		} else if len(log.Picks) == 0 {
+			result = "failed"
+		}
+		// 关联租户：根据 task_id 查
+		var tenantID string
+		if t, ok := s.st.GetTask(log.TaskID); ok && t != nil && t.TenantID != "" {
+			tenantID = t.TenantID
+		}
 		d := &model.Decision{
 			TaskID:       log.TaskID,
+			TenantID:     tenantID,
 			URL:          log.URL,
 			PrefRegion:   log.PrefRegion,
 			ReplicasNeed: len(log.Picks),
@@ -71,8 +103,12 @@ func (s *Scheduler) recordDecision(log DecisionLog) {
 			PickedCount:  len(log.Picks),
 			TopScore:     top,
 			AvgScore:     avg,
+			ScoreSpread:  spread,
 			PicksJSON:    string(picksJSON),
 			SkippedJSON:  string(skippedJSON),
+			PickNodeIDs:  strings.Join(nodeIDs, ","),
+			SkipReasons:  string(reasonJSON),
+			Result:       result,
 			DurationMs:   time.Since(start).Milliseconds(),
 			CreatedAt:    log.At,
 		}
@@ -199,14 +235,28 @@ func (s *Scheduler) tick() {
 		}
 		picks := s.pickNodes(nodes, t, need)
 		for _, n := range picks {
+			now := time.Now().UTC()
+			// 查租户名
+			var tenantName string
+			if t.TenantID != "" {
+				if tn, ok := s.st.GetTenant(t.TenantID); ok && tn != nil {
+					tenantName = tn.Name
+				}
+			}
 			asgn := &model.Assignment{
-				ID: idgen.NewWithPrefix("asgn"),
-				TaskID: t.ID,
-				NodeID: n.ID,
-				Status: model.AsgnAssigned,
-				Progress: 0,
-				CreatedAt: time.Now().UTC(),
-				UpdatedAt: time.Now().UTC(),
+				ID:         idgen.NewWithPrefix("asgn"),
+				TaskID:     t.ID,
+				NodeID:     n.ID,
+				TenantID:   t.TenantID,
+				TenantName: tenantName,
+				PrefRegion: t.PrefRegion,
+				URL:        t.URL,
+				Status:     model.AsgnAssigned,
+				Progress:   0,
+				TotalBytes: t.Bytes,
+				ScheduledAt: now,
+				CreatedAt:   now,
+				UpdatedAt:   now,
 			}
 			s.st.CreateAssignment(asgn)
 			t.TotalAssigned++

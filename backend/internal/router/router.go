@@ -42,8 +42,14 @@ func Register(h *server.Hertz, cfg *config.Config, nh *handler.NodeHandler, th *
 	// ---- 运营端（admin） token: admin-demo-token ----
 	adminMiddleware := middleware.AuthToken(cfg.AdminToken)
 	v1.GET("/nodes", nh.List, adminMiddleware)
+	v1.GET("/nodes/realtime", nh.Realtime, adminMiddleware)
 	v1.GET("/nodes/:id", nh.Get, adminMiddleware)
+	v1.GET("/nodes/:id/assignments", nh.Assignments, adminMiddleware)
+	v1.GET("/nodes/:id/events", nh.AssignmentEvents, adminMiddleware)
+	v1.GET("/nodes/:id/timeline", nh.AssignmentTimeline, adminMiddleware)
+	v1.GET("/nodes/:id/assignments/stats", nh.AssignmentStats, adminMiddleware)
 	v1.DELETE("/nodes/:id", nh.Delete, adminMiddleware)
+	v1.POST("/admin/seed-assignments", nh.SeedAssignments, adminMiddleware)
 
 	v1.GET("/tasks", th.List, adminMiddleware)
 	v1.POST("/tasks", th.Create, adminMiddleware)
@@ -55,8 +61,12 @@ func Register(h *server.Hertz, cfg *config.Config, nh *handler.NodeHandler, th *
 	// ---- 调度决策持久化历史（admin） ----
 	v1.GET("/decisions", dh.List, adminMiddleware)
 	v1.GET("/decisions/stats", dh.Stats, adminMiddleware)
+	v1.GET("/decisions/timeline", dh.Timeline, adminMiddleware)
+	v1.GET("/decisions/reasons", dh.SkipReasons, adminMiddleware)
 	v1.GET("/decisions/by-node", dh.ByNode, adminMiddleware)
+	v1.GET("/decisions/node/:node_id", dh.ByNodeID, adminMiddleware)
 	v1.GET("/decisions/:id", dh.Detail, adminMiddleware)
+	v1.POST("/admin/seed-decisions", dh.Seed, adminMiddleware)
 
 	// ---- 运营辅助（admin） ----
 	v1.POST("/admin/seed-tasks", th.SeedTasks, adminMiddleware)

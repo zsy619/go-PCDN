@@ -103,6 +103,7 @@ func (n *Node) FreeCapacityMB() int {
 // === Task 分发任务（GORM） ===
 type Task struct {
 	ID             string     `gorm:"primaryKey;size:64" json:"id"`
+	TenantID       string     `gorm:"size:64;index" json:"tenant_id,omitempty"`
 	URL            string     `gorm:"size:512;not null" json:"url"`
 	Bytes          int64      `gorm:"default:0" json:"bytes"`
 	Priority       int        `gorm:"default:5" json:"priority"`
@@ -123,16 +124,59 @@ func (Task) TableName() string { return "cdn_tasks" }
 type Assignment struct {
 	ID            string           `gorm:"primaryKey;size:64" json:"id"`
 	TaskID        string           `gorm:"size:64;index" json:"task_id"`
-	NodeID        string           `gorm:"size:64;index" json:"node_id"`
+	NodeID        string           `gorm:"size:64;index:idx_asgn_node_created,priority:1" json:"node_id"`
+	TenantID      string           `gorm:"size:64;index" json:"tenant_id,omitempty"`
+	TenantName    string           `gorm:"size:128" json:"tenant_name,omitempty"`
+	PrefRegion    string           `gorm:"size:32;index" json:"pref_region,omitempty"`
+	URL           string           `gorm:"size:512" json:"url,omitempty"`
 	Status        AssignmentStatus `gorm:"size:16;default:'assigned';index" json:"status"`
 	Progress      int              `gorm:"default:0" json:"progress"`
 	ReportedBytes int64            `gorm:"default:0" json:"reported_bytes"`
+	TotalBytes    int64            `gorm:"default:0" json:"total_bytes"`
+	Throughput    float64          `gorm:"default:0" json:"throughput_mbps"`         // 平均吞吐 Mbps
+	ScheduledAt   time.Time        `gorm:"index" json:"scheduled_at"`
+	StartedAt     *time.Time       `gorm:"index" json:"started_at,omitempty"`
+	FinishedAt    *time.Time       `gorm:"index" json:"finished_at,omitempty"`
+	DurationMs    int64            `gorm:"default:0" json:"duration_ms"`
+	RetryCount    int              `gorm:"default:0" json:"retry_count"`
+	FailureReason string           `gorm:"size:256" json:"failure_reason,omitempty"`
 	Error         string           `gorm:"size:512" json:"error,omitempty"`
-	CreatedAt     time.Time        `json:"created_at"`
+	CreatedAt     time.Time        `gorm:"index:idx_asgn_node_created,priority:2" json:"created_at"`
 	UpdatedAt     time.Time        `json:"updated_at"`
 }
 
 func (Assignment) TableName() string { return "cdn_assignments" }
+
+// === AssignmentEvent 分配事件流水（GORM） ===
+type AssignmentEvent struct {
+	ID            uint64    `gorm:"primaryKey;autoIncrement" json:"id"`
+	AssignmentID  string    `gorm:"size:64;index:idx_ae_asgn_at,unique,priority:1" json:"assignment_id"`
+	EventType     string    `gorm:"size:16;index:idx_ae_asgn_at,unique,priority:2" json:"event_type"` // assigned/pulling/caching/serving/done/failed/retrying
+	Progress      int       `gorm:"default:0" json:"progress"`
+	Bytes         int64     `gorm:"default:0" json:"bytes"`
+	Throughput    float64   `gorm:"default:0" json:"throughput_mbps"`
+	NodeID        string    `gorm:"size:64;index" json:"node_id"`
+	TaskID        string    `gorm:"size:64;index" json:"task_id"`
+	Note          string    `gorm:"size:256" json:"note,omitempty"`
+	At            time.Time `gorm:"index" json:"at"`
+}
+
+func (AssignmentEvent) TableName() string { return "cdn_assignment_events" }
+
+// === AssignmentBucket 节点小时分配分桶 ===
+type AssignmentBucket struct {
+	ID            uint64    `gorm:"primaryKey;autoIncrement" json:"id"`
+	NodeID        string    `gorm:"size:64;index:idx_ab_node_bucket,unique,priority:1" json:"node_id"`
+	Bucket        string    `gorm:"size:16;index:idx_ab_node_bucket,unique,priority:2" json:"bucket"` // YYYYMMDDHH
+	Total         int       `gorm:"default:0" json:"total"`
+	Succeeded     int       `gorm:"default:0" json:"succeeded"`
+	Failed        int       `gorm:"default:0" json:"failed"`
+	AvgDurationMs float64   `gorm:"default:0" json:"avg_duration_ms"`
+	Bytes         int64     `gorm:"default:0" json:"bytes"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+func (AssignmentBucket) TableName() string { return "cdn_assignment_buckets" }
 
 // === Tenant 租户（GORM） ===
 type Tenant struct {
@@ -180,20 +224,40 @@ type OverviewStats struct {
 type Decision struct {
 	ID            uint64    `gorm:"primaryKey;autoIncrement" json:"id"`
 	TaskID        string    `gorm:"size:64;index" json:"task_id"`
+	TenantID      string    `gorm:"size:64;index" json:"tenant_id,omitempty"`
 	URL           string    `gorm:"size:512" json:"url"`
 	PrefRegion    string    `gorm:"size:32;index" json:"pref_region"`
 	ReplicasNeed  int       `gorm:"default:1" json:"replicas_need"`
-	Candidates    int       `gorm:"default:0" json:"candidates"`        // 候选节点总数
-	PickedCount   int       `gorm:"default:0" json:"picked_count"`       // 实际选中数
-	TopScore      float64   `gorm:"default:0" json:"top_score"`           // 选中最高分
-	AvgScore      float64   `gorm:"default:0" json:"avg_score"`           // 候选平均分
-	PicksJSON     string    `gorm:"type:text" json:"-"`                   // 选中节点序列化
-	SkippedJSON   string    `gorm:"type:text" json:"-"`                   // 跳过节点序列化
-	DurationMs    int64     `gorm:"default:0" json:"duration_ms"`         // 调度耗时
+	Candidates    int       `gorm:"default:0" json:"candidates"`
+	PickedCount   int       `gorm:"default:0" json:"picked_count"`
+	TopScore      float64   `gorm:"default:0" json:"top_score"`
+	AvgScore      float64   `gorm:"default:0" json:"avg_score"`
+	ScoreSpread   float64   `gorm:"default:0" json:"score_spread"`        // 最高分 - 最低分
+	PicksJSON     string    `gorm:"type:text" json:"-"`
+	SkippedJSON   string    `gorm:"type:text" json:"-"`
+	PickNodeIDs   string    `gorm:"size:512" json:"-"`                     // 选中节点 IDs（逗号分隔）
+	SkipReasons   string    `gorm:"type:text" json:"-"`                     // 跳过原因统计 JSON
+	DurationMs    int64     `gorm:"default:0" json:"duration_ms"`
+	Result        string    `gorm:"size:16;default:';'ok';index" json:"result"` // ok / no_candidates / failed
 	CreatedAt     time.Time `gorm:"index" json:"created_at"`
 }
 
+// === DecisionBucket 决策小时分桶（用于时间线/趋势）===
+type DecisionBucket struct {
+	ID            uint64    `gorm:"primaryKey;autoIncrement" json:"id"`
+	Bucket        string    `gorm:"size:16;index:idx_db_bucket,unique,priority:1" json:"bucket"` // YYYYMMDDHH
+	Total         int       `gorm:"default:0" json:"total"`
+	Succeeded     int       `gorm:"default:0" json:"succeeded"`
+	AvgTopScore   float64   `gorm:"default:0" json:"avg_top_score"`
+	AvgCandidates float64   `gorm:"default:0" json:"avg_candidates"`
+	AvgPicked     float64   `gorm:"default:0" json:"avg_picked"`
+	ByRegionJSON  string    `gorm:"type:text" json:"-"`              // 地域分布
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
 func (Decision) TableName() string { return "cdn_decisions" }
+func (DecisionBucket) TableName() string { return "cdn_decision_buckets" }
 
 // === ScoreEntry 单个节点的评分（用于 DecisionsJSON 序列化）===
 type ScoreEntry struct {
