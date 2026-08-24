@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"encoding/json"
 	"sort"
 	"sync"
 	"time"
@@ -37,14 +38,83 @@ type DecisionLog struct {
 	Skipped []ScoreBreakdown `json:"skipped"`   // 未选中的节点（含评分）
 }
 
-// recordDecision 记录一次调度决策（保留最近 50 条）
+// recordDecision 记录一次调度决策（保留内存最近 50 条 + 异步写入 DB）
 func (s *Scheduler) recordDecision(log DecisionLog) {
+	start := time.Now()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.recentDecisions = append(s.recentDecisions, log)
 	if len(s.recentDecisions) > 50 {
 		s.recentDecisions = s.recentDecisions[len(s.recentDecisions)-50:]
 	}
+	s.mu.Unlock()
+	// 异步写入 DB
+	go func() {
+		picksJSON, _ := json.Marshal(scoreEntriesFromLog(log.Picks, true))
+		skippedJSON, _ := json.Marshal(scoreEntriesFromLog(log.Skipped, false))
+		avg := 0.0
+		for _, s := range log.Skipped {
+			avg += s.Total
+		}
+		if len(log.Picks)+len(log.Skipped) > 0 {
+			avg = avg / float64(len(log.Skipped)+len(log.Picks))
+		}
+		top := 0.0
+		if len(log.Picks) > 0 {
+			top = log.Picks[0].Total
+		}
+		d := &model.Decision{
+			TaskID:       log.TaskID,
+			URL:          log.URL,
+			PrefRegion:   log.PrefRegion,
+			ReplicasNeed: len(log.Picks),
+			Candidates:   len(log.Picks) + len(log.Skipped),
+			PickedCount:  len(log.Picks),
+			TopScore:     top,
+			AvgScore:     avg,
+			PicksJSON:    string(picksJSON),
+			SkippedJSON:  string(skippedJSON),
+			DurationMs:   time.Since(start).Milliseconds(),
+			CreatedAt:    log.At,
+		}
+		_ = s.st.CreateDecision(d)
+	}()
+}
+
+// scoreEntriesFromLog 把内存 ScoreBreakdown 转为 DB ScoreEntry
+func scoreEntriesFromLog(sbs []ScoreBreakdown, picked bool) []model.ScoreEntry {
+	out := make([]model.ScoreEntry, 0, len(sbs))
+	for _, sb := range sbs {
+		reason := "高分命中"
+		if !picked {
+			switch {
+			case !sb.SameRegionHit:
+				reason = "异地节点（同地域已饱和）"
+			case sb.FreeRatio < 0.2:
+				reason = "剩余容量不足"
+			case sb.OnlineRate < 0.7:
+				reason = "在线率偏低"
+			case sb.ActiveTasks > 5:
+				reason = "节点负载过高"
+			case sb.BandwidthMbps < 10:
+				reason = "上行带宽不足"
+			default:
+				reason = "分数排名靠后"
+			}
+		}
+		out = append(out, model.ScoreEntry{
+			NodeID:      sb.NodeID,
+			NodeName:    sb.NodeName,
+			Region:      sb.Region,
+			Score:       sb.Total,
+			Picked:      picked,
+			Reason:      reason,
+			OnlineRate:  sb.OnlineRate,
+			FreeRatio:   sb.FreeRatio,
+			UpBandwidth: sb.BandwidthMbps,
+			SameRegion:  sb.SameRegionHit,
+		})
+	}
+	return out
 }
 
 // RecentDecisions 返回最近的调度决策副本

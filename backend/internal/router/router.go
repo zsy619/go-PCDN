@@ -13,7 +13,7 @@ import (
 )
 
 // Register 注册全部路由
-func Register(h *server.Hertz, cfg *config.Config, nh *handler.NodeHandler, th *handler.TaskHandler, sh *handler.StatsHandler, bh *handler.BillingHandler) {
+func Register(h *server.Hertz, cfg *config.Config, nh *handler.NodeHandler, th *handler.TaskHandler, sh *handler.StatsHandler, bh *handler.BillingHandler, dh *handler.DecisionHandler) {
 	if cfg.EnableCORS {
 		h.Use(cors.New(cors.Config{
 			AllowOrigins: []string{"*"},
@@ -52,12 +52,27 @@ func Register(h *server.Hertz, cfg *config.Config, nh *handler.NodeHandler, th *
 	v1.GET("/stats/overview", sh.Overview, adminMiddleware)
 	v1.GET("/stats/decisions", sh.Decisions, adminMiddleware)
 
+	// ---- 调度决策持久化历史（admin） ----
+	v1.GET("/decisions", dh.List, adminMiddleware)
+	v1.GET("/decisions/stats", dh.Stats, adminMiddleware)
+	v1.GET("/decisions/by-node", dh.ByNode, adminMiddleware)
+	v1.GET("/decisions/:id", dh.Detail, adminMiddleware)
+
 	// ---- 运营辅助（admin） ----
 	v1.POST("/admin/seed-tasks", th.SeedTasks, adminMiddleware)
+	v1.POST("/admin/seed-billing", bh.SeedBilling, adminMiddleware)
 
 	// ---- 计费（admin） ----
 	v1.GET("/billing/tenants", bh.Tenants, adminMiddleware)
 	v1.GET("/billing/usage", bh.Usage, adminMiddleware)
+	v1.GET("/billing/daily", bh.DailyUsage, adminMiddleware)
 	v1.GET("/billing/bills", bh.AllBills, adminMiddleware)
 	v1.GET("/billing/bill/:tenant_id", bh.Bill, adminMiddleware)
+	v1.GET("/billing/history/:tenant_id", bh.HistoryBill, adminMiddleware)
+	v1.GET("/billing/tenant-history/:tenant_id", bh.TenantHistory, adminMiddleware)
+	v1.GET("/billing/tenant/:id", bh.GetTenant, adminMiddleware)
+	v1.POST("/billing/tenant", bh.UpsertTenant, adminMiddleware)
+	v1.POST("/billing/generate", bh.GenerateBill, adminMiddleware)
+	v1.POST("/billing/generate-all", bh.GenerateAll, adminMiddleware)
+	v1.POST("/billing/mark-paid", bh.MarkPaid, adminMiddleware)
 }

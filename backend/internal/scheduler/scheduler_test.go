@@ -18,7 +18,7 @@ func TestMain(m *testing.M) {
 
 // TestPickNodes 验证调度器能从在线节点中选出 top-K
 func TestPickNodes(t *testing.T) {
-	st := store.NewMemStore()
+	st, _ := store.NewGormStore("sqlite", ":memory:", "test_", false)
 	now := time.Now().UTC()
 
 	// 准备 5 个节点：3 在线、2 离线
@@ -80,7 +80,7 @@ func TestPickNodes(t *testing.T) {
 
 // TestScoreOrdering 验证打分：容量大、在线率高的节点得分更高
 func TestScoreOrdering(t *testing.T) {
-	st := store.NewMemStore()
+	st, _ := store.NewGormStore("sqlite", ":memory:", "test_", false)
 	sched := New(st, time.Second, 32, 3, st.CountActiveAssignmentsForNode)
 	n1 := &model.Node{ID: "a", Status: model.NodeOnline, Region: "cn-east", CapacityTotalMB: 1000, CapacityUsedMB: 100, OnlineRate: 0.9, UpBandwidthMbps: 50}
 	n2 := &model.Node{ID: "b", Status: model.NodeOnline, Region: "cn-east", CapacityTotalMB: 1000, CapacityUsedMB: 900, OnlineRate: 0.5, UpBandwidthMbps: 10}

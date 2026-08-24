@@ -1,13 +1,16 @@
 package store
 
-import "github.com/gopcdn/backend/internal/model"
+import (
+	"time"
+
+	"github.com/gopcdn/backend/internal/model"
+)
 
 // Store 抽象存储接口
-// 当前 MVP 实现：MemStore（M1）
-// 计划演进：BoltDB（M1.5 持久化）→ Redis + PostgreSQL（M2）
 type Store interface {
 	UpsertNode(n *model.Node)
 	GetNode(id string) (*model.Node, bool)
+	GetNodeByName(name string) (*model.Node, bool)
 	ListNodes() []*model.Node
 	DeleteNode(id string)
 
@@ -23,4 +26,47 @@ type Store interface {
 	ListActiveAssignmentsByNode(nodeID string) []*model.Assignment
 	ListAssignmentsByTask(taskID string) []*model.Assignment
 	CountActiveAssignmentsForNode(nodeID string) int
+
+	ListTenants() []*model.Tenant
+	GetTenant(id string) (*model.Tenant, bool)
+	UpsertTenant(t *model.Tenant)
+
+	// === Decisions ===
+	CreateDecision(d *model.Decision) error
+	ListDecisions(limit, offset int, region, taskID string) ([]*model.Decision, int64)
+	GetDecision(id uint64) (*model.Decision, bool)
+	DecisionStats() DecisionAggregate
+	LatestDecisionByNode() map[string]int
+
+	// === Billing ===
+	UpsertBill(b *model.Bill) error
+	GetBill(tenantID, period string) (*model.Bill, bool)
+	ListBills(tenantID, period string) ([]*model.Bill, int64)
+	MarkBillPaid(tenantID, period string) error
+
+	// === Daily Usage ===
+	UpsertDailyUsage(u *model.DailyUsage) error
+	ListDailyUsage(tenantID string, days int) ([]*model.DailyUsage, error)
 }
+
+// DecisionAggregate 决策聚合统计
+type DecisionAggregate struct {
+	TotalDecisions    int64                  `json:"total_decisions"`
+	AvgTopScore       float64                `json:"avg_top_score"`
+	AvgPickedCount    float64                `json:"avg_picked_count"`
+	AvgCandidates     float64                `json:"avg_candidates"`
+	AvgDurationMs     float64                `json:"avg_duration_ms"`
+	ByRegion          map[string]int64       `json:"by_region"`           // 各地域决策数
+	TopPickedNodes    []NodePickCount        `json:"top_picked_nodes"`    // 命中 Top10
+	RecentHour        int64                  `json:"recent_hour"`         // 最近 1h 决策数
+	GeneratedAt       time.Time              `json:"generated_at"`
+}
+
+type NodePickCount struct {
+	NodeID    string  `json:"node_id"`
+	NodeName  string  `json:"node_name"`
+	Region    string  `json:"region"`
+	PickCount int64   `json:"pick_count"`
+	AvgScore  float64 `json:"avg_score"`
+}
+

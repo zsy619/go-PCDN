@@ -16,7 +16,7 @@ func TestMain(m *testing.M) {
 
 // TestNodeRegisterAndHeartbeat 验证注册+心跳流程
 func TestNodeRegisterAndHeartbeat(t *testing.T) {
-	st := store.NewMemStore()
+	st, _ := store.NewGormStore("sqlite", ":memory:", "test_", false)
 	svc := NewNodeService(st, 30*time.Second)
 
 	n, err := svc.Register(RegisterReq{Name: "n1", Region: "cn-east", ISP: "telecom", CapacityTotalMB: 4096})
@@ -38,7 +38,7 @@ func TestNodeRegisterAndHeartbeat(t *testing.T) {
 
 // TestSweepOffline 验证心跳超时节点被标记为 offline
 func TestSweepOffline(t *testing.T) {
-	st := store.NewMemStore()
+	st, _ := store.NewGormStore("sqlite", ":memory:", "test_", false)
 	svc := NewNodeService(st, 1*time.Millisecond)
 
 	n, _ := svc.Register(RegisterReq{Name: "n1", Region: "cn-east", CapacityTotalMB: 1024})
