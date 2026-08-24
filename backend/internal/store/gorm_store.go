@@ -72,8 +72,11 @@ func NewGormStore(driver, dsn, prefix string, dbLog bool) (*GormStore, error) {
 		&model.Tenant{},
 		&model.NodeMetric{},
 		&model.Decision{},
+		&model.DecisionBucket{},
 		&model.Bill{},
 		&model.DailyUsage{},
+		&model.AssignmentEvent{},
+		&model.AssignmentBucket{},
 	); err != nil {
 		return nil, err
 	}
@@ -180,7 +183,21 @@ func (s *GormStore) CreateAssignment(a *model.Assignment) {
 	if a.UpdatedAt.IsZero() {
 		a.UpdatedAt = time.Now().UTC()
 	}
+	if a.ScheduledAt.IsZero() {
+		a.ScheduledAt = a.CreatedAt
+	}
 	s.db.Create(a)
+	// 同步写入事件流水
+	_ = s.db.Create(&model.AssignmentEvent{
+		AssignmentID: a.ID,
+		EventType:    "assigned",
+		Progress:     0,
+		Bytes:        0,
+		NodeID:       a.NodeID,
+		TaskID:       a.TaskID,
+		Note:         "调度下发",
+		At:           a.ScheduledAt,
+	}).Error
 }
 
 func (s *GormStore) UpdateAssignment(a *model.Assignment) {
@@ -295,13 +312,16 @@ func (s *GormStore) CreateDecision(d *model.Decision) error {
 	return s.db.Create(d).Error
 }
 
-func (s *GormStore) ListDecisions(limit, offset int, region, taskID string) ([]*model.Decision, int64) {
+func (s *GormStore) ListDecisions(limit, offset int, region, taskID, tenantID string) ([]*model.Decision, int64) {
 	q := s.db.Model(&model.Decision{})
 	if region != "" {
 		q = q.Where("pref_region = ?", region)
 	}
 	if taskID != "" {
 		q = q.Where("task_id = ?", taskID)
+	}
+	if tenantID != "" {
+		q = q.Where("tenant_id = ?", tenantID)
 	}
 	var total int64
 	q.Count(&total)
@@ -312,6 +332,82 @@ func (s *GormStore) ListDecisions(limit, offset int, region, taskID string) ([]*
 		out[i] = &list[i]
 	}
 	return out, total
+}
+
+func (s *GormStore) ListDecisionsByNode(nodeID string, limit int) []*model.Decision {
+	if limit <= 0 || limit > 200 {
+		limit = 20
+	}
+	var list []model.Decision
+	s.db.Where("pick_node_ids LIKE ?", "%"+nodeID+"%").
+		Order("created_at desc").Limit(limit).Find(&list)
+	out := make([]*model.Decision, len(list))
+	for i := range list {
+		out[i] = &list[i]
+	}
+	return out
+}
+
+func (s *GormStore) CountDecisionsByRange(from, to time.Time) int64 {
+	var n int64
+	s.db.Model(&model.Decision{}).Where("created_at BETWEEN ? AND ?", from, to).Count(&n)
+	return n
+}
+
+func (s *GormStore) TopSkipReasons(since time.Time, limit int) []ReasonCount {
+	if limit <= 0 || limit > 50 {
+		limit = 10
+	}
+	var list []model.Decision
+	s.db.Where("created_at >= ? AND skip_reasons <> ''", since).Find(&list)
+	count := map[string]int64{}
+	for i := range list {
+		var rs map[string]int
+		if err := json.Unmarshal([]byte(list[i].SkipReasons), &rs); err == nil {
+			for k, v := range rs {
+				count[k] += int64(v)
+			}
+		}
+	}
+	out := make([]ReasonCount, 0, len(count))
+	for k, v := range count {
+		out = append(out, ReasonCount{Reason: k, Count: v})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Count > out[j].Count })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out
+}
+
+func (s *GormStore) ListDecisionBuckets(from, to time.Time) ([]*model.DecisionBucket, error) {
+	var list []model.DecisionBucket
+	s.db.Where("bucket BETWEEN ? AND ?", from.UTC().Format("2006010215"), to.UTC().Format("2006010215")).
+		Order("bucket asc").Find(&list)
+	out := make([]*model.DecisionBucket, len(list))
+	for i := range list {
+		out[i] = &list[i]
+	}
+	return out, nil
+}
+
+func (s *GormStore) UpsertDecisionBucket(b *model.DecisionBucket) error {
+	if b.UpdatedAt.IsZero() {
+		b.UpdatedAt = time.Now().UTC()
+	}
+	var existing model.DecisionBucket
+	err := s.db.Where("bucket = ?", b.Bucket).First(&existing).Error
+	if err == nil {
+		existing.Total = b.Total
+		existing.Succeeded = b.Succeeded
+		existing.AvgTopScore = b.AvgTopScore
+		existing.AvgCandidates = b.AvgCandidates
+		existing.AvgPicked = b.AvgPicked
+		existing.ByRegionJSON = b.ByRegionJSON
+		existing.UpdatedAt = b.UpdatedAt
+		return s.db.Save(&existing).Error
+	}
+	return s.db.Create(b).Error
 }
 
 func (s *GormStore) GetDecision(id uint64) (*model.Decision, bool) {
@@ -485,4 +581,98 @@ func (s *GormStore) ListDailyUsage(tenantID string, days int) ([]*model.DailyUsa
 		out[i] = &list[i]
 	}
 	return out, nil
+}
+
+
+func (s *GormStore) ListAssignmentsByNodePaged(nodeID, status string, limit, offset int) ([]*model.Assignment, int64) {
+	if limit <= 0 || limit > 500 { limit = 50 }
+	if offset < 0 { offset = 0 }
+	q := s.db.Model(&model.Assignment{}).Where("node_id = ?", nodeID)
+	if status != "" && status != "all" {
+		q = q.Where("status = ?", status)
+	}
+	var total int64
+	q.Count(&total)
+	var list []model.Assignment
+	q.Order("created_at desc").Limit(limit).Offset(offset).Find(&list)
+	out := make([]*model.Assignment, len(list))
+	for i := range list { out[i] = &list[i] }
+	return out, total
+}
+
+func (s *GormStore) InsertAssignmentEvent(e *model.AssignmentEvent) error {
+	if e.At.IsZero() { e.At = time.Now().UTC() }
+	return s.db.Create(e).Error
+}
+
+func (s *GormStore) ListAssignmentEvents(asgnID string) []*model.AssignmentEvent {
+	var list []model.AssignmentEvent
+	s.db.Where("assignment_id = ?", asgnID).Order("at asc").Find(&list)
+	out := make([]*model.AssignmentEvent, len(list))
+	for i := range list { out[i] = &list[i] }
+	return out
+}
+
+func (s *GormStore) ListNodeAssignmentEvents(nodeID string, limit int) []*model.AssignmentEvent {
+	if limit <= 0 || limit > 1000 { limit = 100 }
+	var list []model.AssignmentEvent
+	s.db.Where("node_id = ?", nodeID).Order("at desc").Limit(limit).Find(&list)
+	out := make([]*model.AssignmentEvent, len(list))
+	for i := range list { out[i] = &list[i] }
+	return out
+}
+
+func (s *GormStore) UpsertAssignmentBucket(b *model.AssignmentBucket) error {
+	if b.UpdatedAt.IsZero() { b.UpdatedAt = time.Now().UTC() }
+	var ex model.AssignmentBucket
+	err := s.db.Where("node_id = ? AND bucket = ?", b.NodeID, b.Bucket).First(&ex).Error
+	if err == nil {
+		ex.Total = b.Total; ex.Succeeded = b.Succeeded; ex.Failed = b.Failed
+		ex.AvgDurationMs = b.AvgDurationMs; ex.Bytes = b.Bytes; ex.UpdatedAt = b.UpdatedAt
+		return s.db.Save(&ex).Error
+	}
+	return s.db.Create(b).Error
+}
+
+func (s *GormStore) ListAssignmentBuckets(nodeID string, hours int) ([]*model.AssignmentBucket, error) {
+	to := time.Now().UTC()
+	from := to.Add(-time.Duration(hours) * time.Hour)
+	var list []model.AssignmentBucket
+	s.db.Where("node_id = ? AND bucket BETWEEN ? AND ?", nodeID,
+		from.UTC().Format("2006010215"), to.UTC().Format("2006010215")).
+		Order("bucket asc").Find(&list)
+	out := make([]*model.AssignmentBucket, len(list))
+	for i := range list { out[i] = &list[i] }
+	return out, nil
+}
+
+func (s *GormStore) AssignmentStats(nodeID string) AssignmentAggregate {
+	var asgs []model.Assignment
+	s.db.Where("node_id = ?", nodeID).Find(&asgs)
+	agg := AssignmentAggregate{NodeID: nodeID, ByStatus: map[string]int{}, GeneratedAt: time.Now().UTC()}
+	agg.Total = len(asgs)
+	var totalDur float64; var durN int
+	var totalBytes int64
+	var totalBw float64
+	var bwN float64
+	for _, a := range asgs {
+		agg.ByStatus[string(a.Status)]++
+		switch a.Status {
+		case model.AsgnAssigned, model.AsgnPulling, model.AsgnCaching, model.AsgnServing:
+			agg.Active++
+		case model.AsgnDone:
+			agg.Succeeded++
+			if a.DurationMs > 0 { totalDur += float64(a.DurationMs); durN++ }
+			totalBytes += a.ReportedBytes
+		case model.AsgnFailed:
+			agg.Failed++
+		}
+		if a.Throughput > 0 { totalBw += a.Throughput; bwN++ }
+		if time.Since(a.CreatedAt) < time.Hour { agg.RecentHour++ }
+	}
+	if agg.Total > 0 { agg.SuccessRate = float64(agg.Succeeded) / float64(agg.Total) * 100 }
+	if durN > 0 { agg.AvgDurationMs = totalDur / float64(durN) }
+	agg.TotalBytes = totalBytes
+	if bwN > 0 { agg.AvgThroughput = totalBw / bwN }
+	return agg
 }

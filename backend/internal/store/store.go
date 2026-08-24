@@ -26,6 +26,13 @@ type Store interface {
 	ListActiveAssignmentsByNode(nodeID string) []*model.Assignment
 	ListAssignmentsByTask(taskID string) []*model.Assignment
 	CountActiveAssignmentsForNode(nodeID string) int
+	ListAssignmentsByNodePaged(nodeID, status string, limit, offset int) ([]*model.Assignment, int64)
+	InsertAssignmentEvent(e *model.AssignmentEvent) error
+	ListAssignmentEvents(asgnID string) []*model.AssignmentEvent
+	ListNodeAssignmentEvents(nodeID string, limit int) []*model.AssignmentEvent
+	UpsertAssignmentBucket(b *model.AssignmentBucket) error
+	ListAssignmentBuckets(nodeID string, hours int) ([]*model.AssignmentBucket, error)
+	AssignmentStats(nodeID string) AssignmentAggregate
 
 	ListTenants() []*model.Tenant
 	GetTenant(id string) (*model.Tenant, bool)
@@ -33,10 +40,15 @@ type Store interface {
 
 	// === Decisions ===
 	CreateDecision(d *model.Decision) error
-	ListDecisions(limit, offset int, region, taskID string) ([]*model.Decision, int64)
+	ListDecisions(limit, offset int, region, taskID, tenantID string) ([]*model.Decision, int64)
 	GetDecision(id uint64) (*model.Decision, bool)
 	DecisionStats() DecisionAggregate
 	LatestDecisionByNode() map[string]int
+	ListDecisionsByNode(nodeID string, limit int) []*model.Decision
+	CountDecisionsByRange(from, to time.Time) int64
+	TopSkipReasons(since time.Time, limit int) []ReasonCount
+	ListDecisionBuckets(from, to time.Time) ([]*model.DecisionBucket, error)
+	UpsertDecisionBucket(b *model.DecisionBucket) error
 
 	// === Billing ===
 	UpsertBill(b *model.Bill) error
@@ -70,3 +82,23 @@ type NodePickCount struct {
 	AvgScore  float64 `json:"avg_score"`
 }
 
+
+type ReasonCount struct {
+	Reason string `json:"reason"`
+	Count  int64  `json:"count"`
+}
+
+type AssignmentAggregate struct {
+	NodeID          string         `json:"node_id"`
+	Total           int            `json:"total"`
+	Active          int            `json:"active"`
+	Succeeded       int            `json:"succeeded"`
+	Failed          int            `json:"failed"`
+	SuccessRate     float64        `json:"success_rate"`
+	AvgDurationMs   float64        `json:"avg_duration_ms"`
+	TotalBytes      int64          `json:"total_bytes"`
+	AvgThroughput   float64        `json:"avg_throughput_mbps"`
+	ByStatus        map[string]int `json:"by_status"`
+	RecentHour      int            `json:"recent_hour"`
+	GeneratedAt     time.Time      `json:"generated_at"`
+}
